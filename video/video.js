@@ -286,6 +286,8 @@ const Video = (() => {
   }
   function label(item) { return item.label || '積木 ' + item.gid; }
   function place(item) {
+    const unit = VideoLogic.unitName(item);
+    if (unit) return unit;
     const match = /^(re|j)?sb(\d+)(B?)$/.exec(item.book);
     const book = !match ? item.book : match[1] === 're' ? `學測複習講義part${match[2]}${match[3]}`
       : `${match[1] === 'j' ? '國中' : ''}第${match[2]}冊${match[3]}`;
@@ -344,11 +346,11 @@ const Video = (() => {
     nodes.push(el('p', { class: 'video-muted', text: '看完回報過的影片依章節整理，想複習可以點進去重看。' }));
     chapters.forEach(c => nodes.push(el('details', { class: 'video-done-chapter', open: chapters.length === 1 || openChapters.has(c.key) ? '' : null,
       on: { toggle: e => { if (e.target.open) openChapters.add(c.key); else openChapters.delete(c.key); } } },
-      el('summary', { text: `${VideoLogic.bookLabel(c.book)}・第 ${c.chapter} 章（${c.entries.length}）` }),
+      el('summary', { text: c.unit ? `${c.unit}（${c.entries.length}）` : `${VideoLogic.bookLabel(c.book)}・第 ${c.chapter} 章（${c.entries.length}）` }),
       el('ul', { class: 'video-list' }, c.entries.map(({ group, item }) => {
         return el('li', { class: 'video-item-done' },
           el('button', { text: `${label(item)}${pending.has(item.gid) ? '・待問老師' : ''}`, on: { click: () => openReview(group.id, item.gid) } }),
-          item.section != null ? el('small', { text: `第 ${item.section} 節` }) : null);
+          !c.unit && item.section != null ? el('small', { text: `第 ${item.section} 節` }) : null);
       })))));
     return nodes;
   }
@@ -390,7 +392,7 @@ const Video = (() => {
           el('small', { text: `第 ${flow.group.seq} 組・本組第 ${index} 個・${place(flow.item)}` }),
           plain(preview ? '▶ 播放' : '載入中…', startPlayer, { class: 'primary video-start' }),
           button(flow.review ? '返回已完成清單' : '返回影片任務', () => { leave(); notify(); }),
-          el('small', { class: 'video-build', text: '版本 1126-1' })),
+          el('small', { class: 'video-build', text: '版本 1129-1' })),
         el('div', { class: 'video-bar' },
           plain('▶', togglePlayer, { class: 'video-toggle', 'aria-label': '暫停或播放' }),
           el('input', { class: 'video-seek', type: 'range', min: '0', max: '1000', value: '0', 'aria-label': '播放進度',

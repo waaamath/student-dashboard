@@ -5,6 +5,85 @@
   else root.VideoLogic = logic;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
+  const UNIT_NAMES = {
+ "sb1": {
+  "1-1": "實數與絕對值",
+  "1-2": "實數與絕對值",
+  "1-3": "指對數",
+  "1-4": "指對數",
+  "3-1": "多項式",
+  "3-2": "多項式",
+  "3-3": "多項式",
+  "4-1": "直線與圓",
+  "4-2": "直線與圓",
+  "4-3": "直線與圓"
+ },
+ "sb2": {
+  "1-1": "數列與級數",
+  "1-2": "數列與級數",
+  "1-3": "數列與級數",
+  "2-1": "三角比",
+  "2-2": "三角比",
+  "2-3": "三角比",
+  "2-4": "三角比",
+  "3-1": "排列組合",
+  "3-2": "排列組合",
+  "3-3": "排列組合",
+  "4-1": "數據分析",
+  "4-2": "數據分析",
+  "5-1": "機率",
+  "5-2": "機率",
+  "5-3": "機率"
+ },
+ "sb3": {
+  "1-1": "三角函數",
+  "1-2": "三角函數",
+  "1-3": "三角函數",
+  "1-4": "三角函數",
+  "2-1": "指對數函數",
+  "2-2": "指對數函數",
+  "2-3": "指對數函數",
+  "2-4": "指對數函數",
+  "2-5": "指對數函數",
+  "3-1": "平面向量A",
+  "3-2": "平面向量A",
+  "3-3": "平面向量A"
+ },
+ "sb3B": {
+  "1-1": "正弦函數與週期現象",
+  "1-2": "正弦函數與週期現象",
+  "3-1": "平面向量B",
+  "3-2": "平面向量B"
+ },
+ "sb4": {
+  "1-1": "空間概念與向量",
+  "1-2": "空間概念與向量",
+  "1-3": "空間概念與向量",
+  "1-4": "空間概念與向量",
+  "2-1": "空間中的平面與直線",
+  "2-2": "空間中的平面與直線",
+  "2-3": "空間中的平面與直線",
+  "3-3": "條件機率與貝氏定理",
+  "4-1": "矩陣A",
+  "4-2": "矩陣A",
+  "4-3": "矩陣A",
+  "4-4": "矩陣A"
+ },
+ "sb4B": {
+  "1-1": "空間概念B",
+  "1-2": "空間概念B",
+  "1-5": "空間概念B",
+  "4-1": "矩陣B",
+  "4-2": "矩陣B",
+  "4-3": "矩陣B",
+  "4-4": "矩陣B",
+  "5-1": "空間概念B"
+ }
+};
+  function unitName(item) {
+    if (item.chapter == null || item.section == null || !Object.prototype.hasOwnProperty.call(UNIT_NAMES, item.book)) return null;
+    return UNIT_NAMES[item.book][`${item.chapter}-${item.section}`] || null;
+  }
   function millis(at) {
     if (at && typeof at.toMillis === 'function') return at.toMillis();
     if (at && typeof at.seconds === 'number') return at.seconds * 1000 + (at.nanoseconds || 0) / 1e6;
@@ -205,13 +284,18 @@
     }));
     const chapters = new Map();
     best.forEach(entry => {
-      const { book, chapter } = entry.item, key = `${book}_${chapter}`;
-      if (!chapters.has(key)) chapters.set(key, { key, book, chapter, entries: [] });
+      const { book, chapter } = entry.item, unit = unitName(entry.item);
+      const key = unit ? `${book}_u_${unit}` : `${book}_${chapter}`;
+      if (!chapters.has(key)) chapters.set(key, { key, book, chapter, unit, entries: [] });
       chapters.get(key).entries.push(entry);
     });
+    const comparePosition = (a, b) => Number(a.chapter) - Number(b.chapter)
+      || rank(a) - rank(b);
     return [...chapters.values()]
-      .sort((a, b) => String(a.book).localeCompare(String(b.book), 'en', { numeric: true }) || Number(a.chapter) - Number(b.chapter))
-      .map(c => ({ ...c, entries: c.entries.sort((a, b) => rank(a.item) - rank(b.item) || a.item.gid - b.item.gid) }));
+      .map(c => ({ ...c, entries: c.entries.sort((a, b) => comparePosition(a.item, b.item)
+        || a.item.gid - b.item.gid) }))
+      .sort((a, b) => String(a.book).localeCompare(String(b.book), 'en', { numeric: true })
+        || comparePosition(a.entries[0].item, b.entries[0].item));
   }
   function bookLabel(book) {
     const m = /^(re|j)?sb(\d+)(B?)$/.exec(book || '');
@@ -219,5 +303,5 @@
       : `${m[1] === 'j' ? '國中' : ''}第${m[2]}冊${m[3]}`;
   }
   return { derive, itemAccess, groupEditProgress, validateGroupEdit, insertGroupItem, editedGroupSummary, reopensGroup, millis, orderGroups, recentGroups, studentStatus, itemMarks, askCountAfterResolve, bookLabel, doneLibrary,
-    summaryFrom, summaryStatus, assignmentSeq, assignedSummary, reportSummary, batchPlan, continuation, shortPlayback };
+    summaryFrom, summaryStatus, assignmentSeq, assignedSummary, reportSummary, batchPlan, continuation, shortPlayback, unitName };
 });
