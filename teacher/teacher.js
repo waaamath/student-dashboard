@@ -38,6 +38,23 @@
     if (typeof sub !== 'string' || !sub) throw new Error('identity');
     return sub;
   }
+  // ── 小考提醒（2026-11-30，個人化教學系統 2-3）───────────────────────────────
+  // 符合條件的講解＝摘要 viewing 裡有正式回報（reportId）的 gid，去掉目前待問（pendingAsks），只留目錄 kind 為講解（exa）的。
+  // 也就是「看懂」加上「待問後老師已解決」；同一題只算一次。計數＝這個集合減掉 quiz/state 的 baseline。
+  const QUIZ_REMIND = 10, QUIZ_SNOOZE_MORE = 5, QUIZ_KEEP = 20;
+  function quizQualified(summary, exaGids) {
+    const pending = new Set(Object.keys(summary?.pendingAsks || {}));
+    return Object.entries(summary?.viewing || {})
+      .filter(([gid, v]) => v && v.reportId && !pending.has(gid))
+      .map(([gid]) => Number(gid)).filter(gid => Number.isInteger(gid) && exaGids.has(gid)).sort((a, b) => a - b);
+  }
+  // state 不存在＝啟用（meta/quiz.enabledAt）之後才加入的學生，baseline 是空集合。
+  function quizCount(summary, exaGids, state) {
+    const base = new Set(Array.isArray(state?.baseline) ? state.baseline : []);
+    const count = quizQualified(summary, exaGids).filter(gid => !base.has(gid)).length;
+    const snooze = Number.isInteger(state?.snoozeAt) ? state.snoozeAt : null;
+    return { count, remind: snooze === null ? count >= QUIZ_REMIND : count >= snooze + QUIZ_SNOOZE_MORE, snoozed: snooze !== null };
+  }
   function create(options = {}) {
     const win = options.window || window, doc = options.document || document;
     const host = options.host || doc.getElementById('teacher-app');
@@ -61,6 +78,8 @@
     let scheduleLoaded = false;
     let searchText = '', searchInput = null, studentResults = null, composing = false, rosterTouched = false, checkedExpanded = false;
     let editing = null, pendingEdit = null, insertBefore = null, showRecalled = false;
+    // 小考提醒：meta/quiz 沒有 enabledAt 時整個不顯示、也不讀 quiz/state。exa＝講解 gid（讀全部章目錄算出，本次開頁快取）。
+    let quiz = { enabled: false, exa: null, catalogFailed: false, states: new Map() };
     let historyMore, expandEvents, thumbObserver, thumbNodes = [], thumbCache = new Map(), thumbPopup = null;
     const rows = snap => snap.docs.map(d => ({ ...d.data(), id: d.id }));
     const rec = () => records.get(selected);
@@ -79,6 +98,8 @@
         ...Object.fromEntries(Object.entries(snapshot).filter(([, value]) => value !== undefined)) };
     }
     const label = i => metadata(i)?.label || '積木 ' + i.gid;
+    // 有類題（目錄 has_variant：只算 stale=0 的類題，只有講解會有）；給右欄標記與中欄「本組 N 題講解有類題」。
+    const hasVariant = i => (metadata(i) || i).has_variant === true;
     const place = i => `${logic.bookLabel(i.book)}・第 ${i.chapter} 章`;
     const button = (text, click, props = {}) => el('button', { type: 'button', text, disabled: busy, on: { click }, ...props });
     const studentRef = sid => sdk.doc(sdk.db, 'students', sid);
@@ -151,6 +172,7 @@
     function stopDetails() { detailTicket++; detailStops.forEach(f => f()); detailStops = []; detailRefresh = null; }
     function stopListeners() { watchSerial++; unsubs.forEach(f => f()); unsubs = []; stopDetails(); }
     function reset() {
+      quiz = { enabled: false, exa: null, catalogFailed: false, states: new Map() };
       thumbObserver?.disconnect(); closeThumb();
       thumbCache.forEach(p => p.then(d => { if (d?.url) win.URL.revokeObjectURL(d.url); })); thumbCache.clear(); thumbNodes = [];
       clearEditor(); historyMore = null; expandEvents = null; showRecalled = false;
@@ -207,6 +229,7 @@
         if (!index.exists() || !Array.isArray(index.data().chapters)) throw new Error('catalog');
         chapters = index.data().chapters;
         ready = true; message = ''; watchStudents(); render();
+        loadQuiz(gen);
         (options.api || api)(idToken, 'video.today').then(result => {
           if (gen !== generation) return;
           scheduleLoaded = true;
@@ -876,8 +899,17 @@
       el('div', { class: 'student-heading' }, el('strong', { text: r.name }), el('small', { text: r.className })),
       el('span', { class: d.waiting || r.summaryExists === false ? 'waiting' : 'muted', text: !r.loaded.has('summary') ? '讀取中…' : r.summaryExists === false ? '尚未指派' : !d.known ? '進度待同步' : d.waiting ? '等待指派' : `進行到第 ${d.position} 個（共 ${d.current.gids.length} 個）` }),
       d.askCount ? el('span', { class: 'badge ask', text: `待問 ${d.askCount}` }) : null,
-      d.watchingGid ? el('small', { class: 'watching', text: `正在看・${r.summary.watchingLabel || '積木 ' + d.watchingGid}` }) : null);
+      d.watchingGid ? el('small', { class: 'watching', text: `正在看・${r.summary.watchingLabel || '積木 ' + d.watchingGid}` }) : null,
+      (q => q ? el('small', { class: q.remind ? 'quiz-line is-due' : 'quiz-line', text: q.remind ? `${q.text}・該小考了` : q.text }) : null)(quizInfo(r)));
       return n;
+    }
+    // 選題工具出類題後回寫的卷號（group.practice.papers，最近的在後）；只顯示，不改。
+    function practiceNote(g) {
+      const papers = Array.isArray(g.practice?.papers) ? g.practice.papers.filter(p => p && typeof p.paperId === 'string') : [];
+      if (!papers.length) return null;
+      const ids = papers.slice(-3).reverse().map(p => p.paperId);
+      return el('small', { class: 'badge practice', title: papers.map(p => `${p.paperId}：${(p.gids || []).length} 題講解`).join('；'),
+        text: `已出類題・卷號 ${ids.join('、')}${papers.length > 3 ? ` 等 ${papers.length} 份` : ''}` });
     }
     function groupRow(g, d, currentId) {
       const r = rec(), position = g.items.findIndex(i => !i.done) + 1;
@@ -886,7 +918,8 @@
       const expanded = r.expanded?.has(g.id);
       return el('section', { class: 'group-card', 'data-group': g.id },
         el('div', { class: 'group-heading' }, el('h3', { text: `第 ${g.seq} 組・${status}` }),
-          el('small', { text: `${g.items.length} 個積木・影片總長 ${duration(seconds)}` })),
+          el('small', { text: `${g.items.length} 個積木・影片總長 ${duration(seconds)}` }),
+          practiceNote(g)),
         button(expanded ? '收合積木' : '展開積木', () => {
           if (!r.expanded) r.expanded = new Set();
           if (expanded) r.expanded.delete(g.id); else { r.expanded.add(g.id); expandEvents?.(g); }
@@ -899,6 +932,80 @@
             el('small', { text: place(i) }), el('small', { class: 'viewing', text: viewing(i, d) })),
             el('span', { class: pending ? 'badge ask' : 'badge', text: i.report?.result === 'again' ? '再看一次' : i.done ? pending ? '待問老師' : i.terminal?.result === 'ok' ? '看懂了' : '已回報' : '未回報' }));
         })) : null);
+    }
+    async function loadQuiz(gen = generation) {
+      try {
+        const meta = await sdk.getDocFromServer(sdk.doc(sdk.db, 'meta', 'quiz')); live(gen);
+        if (!meta.exists() || !meta.data().enabledAt) return;         // 還沒啟用：不顯示、不多讀
+        quiz.enabled = true; render();
+      } catch (_) { return; }                                          // 讀不到就當沒啟用，不擋指派
+      // 講解與重點的 gid 不重疊，用目錄 kind 判斷；目錄 _index 沒有版本欄位，所以只在這次開頁快取。
+      ensureCatalogs(chapters, gen).then(() => {
+        if (gen !== generation) return;
+        quiz.exa = new Set([...catalogs.values()].flatMap(c => (c.items || []).filter(i => i.kind === 'exa').map(i => i.gid)));
+        render();
+      }).catch(() => { if (gen === generation) { quiz.catalogFailed = true; render(); } });
+      await Promise.all(roster.map(st => readQuizState(st.videoId, gen)));
+      if (gen === generation) render();
+    }
+    async function readQuizState(sid, gen = generation) {
+      try {
+        const snap = await sdk.getDocFromServer(sdk.doc(collectionRef(sid, 'quiz'), 'state')); live(gen);
+        quiz.states.set(sid, { data: snap.exists() ? snap.data() : null });
+      } catch (_) { if (gen === generation) quiz.states.set(sid, { error: true }); }
+    }
+    // 左欄與中欄共用：回傳 null（不顯示）或 { text, remind, ready }。
+    function quizInfo(r) {
+      if (!quiz.enabled || !r) return null;
+      const st = quiz.states.get(r.videoId);
+      if (!st || !r.loaded.has('summary')) return { text: '小考提醒讀取中…' };
+      if (st.error) return { text: '小考提醒暫時讀不到' };
+      if (r.summaryExists && r.summary.version !== 5) return { text: '小考題數：進度待同步' };
+      if (quiz.catalogFailed) return { text: '小考題數暫時算不出來' };
+      if (!quiz.exa) return { text: '小考提醒讀取中…' };
+      const c = quizCount(r.summaryExists === false ? {} : r.summary, quiz.exa, st.data);
+      return { ...c, ready: true, state: st.data, text: `上次小考後已看 ${c.count} 題` };
+    }
+    async function quizAction(kind, confirmed = false) {
+      const info = quizInfo(rec());
+      if (busy || !selected || multiple() || !info?.ready) return;
+      // 「安排小考」會歸零且不能復原：先用原生 dialog 確認（數字是畫面上的估計，寫入時 transaction 會重算）。
+      if (kind === 'quiz' && !confirmed) { modal = { type: 'quiz', sid: selected, count: info.count }; render(); return; }
+      if (kind === 'quiz' && modal?.type === 'quiz') modal = null;
+      const sid = selected, gen = generation, ref = sdk.doc(collectionRef(sid, 'quiz'), 'state');
+      busy = true; error = ''; render();
+      try {
+        if (win.navigator.onLine === false) throw new Error('offline');
+        let n = 0;
+        // transaction 重讀摘要與 state：兩個分頁同時按也不會互相覆蓋。
+        await sdk.runTransaction(sdk.db, async tx => {
+          live(gen);
+          const s = await tx.get(studentRef(sid)), st = await tx.get(ref);
+          const summary = s.exists() ? s.data() : {};
+          if (s.exists() && summary.version !== 5) throw new Error('summary not ready');
+          const old = st.exists() ? st.data() : null;
+          n = quizCount(summary, quiz.exa, old).count;
+          const next = old ? { ...old } : { version: 1, baseline: [], baselineAt: sdk.serverTimestamp(), reason: 'enable',
+            snoozeAt: null, snoozedAt: null, quizzes: [] };
+          if (kind === 'quiz') Object.assign(next, { baseline: quizQualified(summary, quiz.exa), baselineAt: sdk.serverTimestamp(), reason: 'quiz',
+            snoozeAt: null, snoozedAt: null, quizzes: [...(Array.isArray(old?.quizzes) ? old.quizzes : []), { atMs: (options.now || Date.now)(), count: n }].slice(-QUIZ_KEEP) });
+          else Object.assign(next, { snoozeAt: n, snoozedAt: sdk.serverTimestamp() });
+          live(gen); tx.set(ref, next);
+        });
+        if (gen !== generation) return;
+        message = kind === 'quiz' ? `已安排小考並歸零（這次累積 ${n} 題），之後從 0 重新算。` : `先不考；再多看 ${QUIZ_SNOOZE_MORE} 題會再提醒。`;
+        await readQuizState(sid, gen);
+      } catch (_) { if (gen === generation) fail(() => quizAction(kind)); }
+      finally { if (gen === generation) { busy = false; render(); } }
+    }
+    function quizPanel(r) {
+      const q = quizInfo(r);
+      if (!q) return null;
+      const note = q.ready && !q.state ? '（啟用後才加入，從 0 開始算）' : '';
+      return el('div', { class: 'quiz-panel' + (q.remind ? ' is-due' : '') },
+        el('span', { text: q.text + note }), q.remind ? el('strong', { class: 'badge ask', text: '該小考了' }) : null,
+        q.ready ? button('安排小考', () => quizAction('quiz'), { title: '歸零重新累積；不會自動出卷，出卷仍在選題工具' }) : null,
+        q.ready && q.remind ? button('暫不考', () => quizAction('snooze'), { title: `再多看 ${QUIZ_SNOOZE_MORE} 題才再提醒` }) : null);
     }
     function middle() {
       const r = rec();
@@ -913,6 +1020,7 @@
       return el('section', { class: 'column selected', id: 'selected-column' },
         editing ? el('div', { class: 'editing-banner', role: 'status' }, el('strong', { text: `正在編輯：第 ${editing.group.seq} 組` }), button('結束編輯', endEdit, { disabled: busy || !!pendingEdit })) : null,
         el('div', { class: 'column-title' }, el('h2', { text: multiple() ? '多人指派' : r.name }), el('small', { text: multiple() ? `${checked.size} 位學生` : r.className })),
+        !multiple() ? quizPanel(r) : null,
         !multiple() ? [el('h2', { text: '任務組清單' }),
           button(showRecalled ? '隱藏已收回' : '顯示已收回', () => { showRecalled = !showRecalled; render(); }, { 'aria-pressed': showRecalled }),
           listed.map(g => groupRow(g, d, currentId)),
@@ -922,6 +1030,7 @@
             return el('div', { class: 'older-ask' }, el('div', null, el('span', { text: `${place(i)}・${label(i)}・待問` }), el('small', { class: 'viewing', text: viewing(i, d) })), button('已解決', () => resolve(e)));
           })] : null,
         el('section', { class: 'draft' }, el('div', { class: 'column-title' }, el('h3', { text: editing ? `編輯第 ${editing.group.seq} 組` : '新的一組' }), el('small', { text: `${draft.length} / 50 個` })),
+          draft.length ? el('p', { class: 'variant-count', text: `本組 ${draft.filter(hasVariant).length} 題講解有類題` }) : null,
           editing ? el('label', { class: 'insert-position' }, '新增積木的位置',
             el('select', { 'aria-label': '插入位置', value: insertBefore ?? '', on: { change: e => { insertBefore = e.target.value === '' ? null : Number(e.target.value); } } },
               el('option', { value: '', text: '加在最後', selected: insertBefore === null }),
@@ -1009,14 +1118,17 @@
           el('span', { class: 'catalog-content' }, thumbnail(i), el('strong', { text: i.label }), el('small', { text: typeof i.duration_s === 'number' ? duration(i.duration_s) : '長度未提供' })),
           el('span', { class: 'marks' }, marks.understood ? el('small', { class: 'badge ok', text: '已懂' }) : null,
             locked && !reported ? button('解除', () => { unlocked.add(i.gid); render(); }, { disabled: busy || !!pendingAssign || !!batch, 'aria-label': `解除 ${i.label} 鎖定` }) : null,
-            marks.pending ? el('small', { class: 'badge ask', text: '待問' }) : null, marks.assigned ? el('small', { class: 'badge', text: '已指派' }) : null));
+            marks.pending ? el('small', { class: 'badge ask', text: '待問' }) : null, marks.assigned ? el('small', { class: 'badge', text: '已指派' }) : null,
+            i.has_variant === true ? el('small', { class: 'badge variant', text: '有類題', title: '選題工具可以出這題講解的類題' }) : null));
         }))));
     }
     function dialog() {
       if (!modal) return null;
       const m = modal;
       return el('dialog', { id: 'assignment-dialog', 'aria-labelledby': 'dialog-title', on: { cancel: e => { e.preventDefault(); if (!busy) cancelDialog(); } } },
-        el('h2', { id: 'dialog-title', text: m.type === 'assignment' ? '學生還有未完成的組' : m.type === 'batch' ? '確認多人指派' : '模板名稱' }),
+        el('h2', { id: 'dialog-title', text: m.type === 'assignment' ? '學生還有未完成的組' : m.type === 'batch' ? '確認多人指派' : m.type === 'quiz' ? '安排小考' : '模板名稱' }),
+        m.type === 'quiz' ? [el('p', { text: `這次累積 ${m.count} 題，按確定後從 0 重新算（不能復原）。不會自動出卷，出卷仍在選題工具。` }),
+          button('確定', () => { if (selected === m.sid) quizAction('quiz', true); else cancelDialog(); }, { id: 'dialog-quiz', class: 'primary' })] :
         m.type === 'assignment' ? [el('p', { text: `立刻取代目前這組：剩下 ${m.remaining} 個未看的積木會收回。已回報的紀錄會保留。` }),
           button('排在後面', () => assign('append'), { id: 'dialog-append' }), button('插在最前面', () => assign('front'), { id: 'dialog-front' }), button('立刻取代目前這組', () => assign('replace'), { id: 'dialog-replace' })]
           : m.type === 'batch' ? [el('p', { text: '每位學生各自排到最後；沒有剩餘積木的學生不建立組。' }),
@@ -1071,6 +1183,11 @@
       roster.forEach(s => records.set(s.videoId, { ...s, summary: logic.summaryFrom(s.groups || [], s.events || [], s.summary || {}), groups: s.groups || [], events: s.events || [], loaded: new Set(['summary', 'groups', 'events']), historyExhausted: true }));
       // Read-only fixture. No login, SDK loading, or writes in preview.
       token = 'preview'; sdk = { doc: () => ({}), collection: () => ({}), runTransaction: async () => { throw new Error('preview'); } };
+      if (data.quiz) {   // 虛構：已啟用，部分學生有 state
+        quiz.enabled = true;
+        quiz.exa = new Set([...catalogs.values()].flatMap(c => c.items.filter(i => i.kind === 'exa').map(i => i.gid)));
+        roster.forEach(s => quiz.states.set(s.videoId, { data: data.quiz[s.videoId] || null }));
+      }
       draft = data.draft || []; render();
     }
     function init() {
@@ -1086,5 +1203,5 @@
     return { init, load, signOut, select, toggle, move, moveTo, sortDraft, assign, resolve, chooseChapter, preview, checkStudent, cancelDialog, beginEdit, endEdit, saveGroup,
       prepareBatch, sendBatch, retryBatch, changeGroup, applyTemplate, continueLast };
   }
-  return { create };
+  return { create, quizQualified, quizCount };
 });
