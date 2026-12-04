@@ -80,7 +80,7 @@
     let editing = null, pendingEdit = null, insertBefore = null, showRecalled = false;
     // 小考提醒：meta/quiz 沒有 enabledAt 時整個不顯示、也不讀 quiz/state。exa＝講解 gid（讀全部章目錄算出，本次開頁快取）。
     let quiz = { enabled: false, exa: null, catalogFailed: false, states: new Map() };
-    let historyMore, expandEvents, thumbObserver, thumbNodes = [], thumbCache = new Map(), thumbPopup = null;
+    let historyMore, expandEvents, dropGroup, thumbObserver, thumbNodes = [], thumbCache = new Map(), thumbPopup = null;
     const rows = snap => snap.docs.map(d => ({ ...d.data(), id: d.id }));
     const rec = () => records.get(selected);
     const state = r => logic.derive(r.groups, r.events, r.summary);
@@ -98,7 +98,9 @@
         ...Object.fromEntries(Object.entries(snapshot).filter(([, value]) => value !== undefined)) };
     }
     const label = i => metadata(i)?.label || '積木 ' + i.gid;
-    // 有類題（目錄 has_variant：只算 stale=0 的類題，只有講解會有）；給右欄標記與中欄「本組 N 題講解有類題」。
+    // 畫面不顯示組號（seq 只用來排序，收回或插隊會跳號、出現小數）；要指出是哪一組時用第一個積木。
+    const groupName = g => `「${label(g.items[0])}」開頭的這組`;
+    // 有類題（目錄 has_variant：只算 stale=0 的類題，只有講解會有）；給右欄標記、已指派組展開清單的標記與中欄「本組 N 題講解有類題」。
     const hasVariant = i => (metadata(i) || i).has_variant === true;
     const place = i => `${logic.bookLabel(i.book)}・第 ${i.chapter} 章`;
     const button = (text, click, props = {}) => el('button', { type: 'button', text, disabled: busy, on: { click }, ...props });
@@ -175,7 +177,7 @@
       quiz = { enabled: false, exa: null, catalogFailed: false, states: new Map() };
       thumbObserver?.disconnect(); closeThumb();
       thumbCache.forEach(p => p.then(d => { if (d?.url) win.URL.revokeObjectURL(d.url); })); thumbCache.clear(); thumbNodes = [];
-      clearEditor(); historyMore = null; expandEvents = null; showRecalled = false;
+      clearEditor(); historyMore = null; expandEvents = null; dropGroup = null; showRecalled = false;
       generation++; stopListeners(); token = null; roster = []; selected = null; records = new Map();
       catalogs = new Map(); catalogLoads = new Map(); chapters = []; chapterKey = ''; draft = []; resolves = new Map(); pendingAssign = null;
       ready = false; busy = false; message = ''; error = ''; retry = null;
@@ -338,6 +340,13 @@
         r.completedLimit += 10; autoPages = 0;
         if (exhausted || !cursor || completedCount() >= r.completedLimit) { render(); return; }
         await fillCompleted();
+      };
+      // 刪除成功後把這組從翻頁載入的歷史與單組監聽清掉（最近十組的監聽會自己更新）。
+      dropGroup = id => {
+        if (!valid()) return;
+        history.delete(id); extra.delete(id); expandedEvents.delete(id);
+        expandedStops.get(id)?.(); expandedStops.delete(id);
+        update(false);
       };
       expandEvents = group => {
         if (!valid() || expandedStops.has(group.id)) return;
@@ -515,7 +524,7 @@
         if (win.navigator.onLine === false) throw new Error('offline');
         const result = await writeAssignment(op, gen);
         if (gen !== generation) return;
-        pendingAssign = null; draft = []; unlocked.clear(); message = `已指派第 ${result.seq} 組，共 ${result.items.length} 個積木。`;
+        pendingAssign = null; draft = []; unlocked.clear(); message = `已指派新的一組，共 ${result.items.length} 個積木。`;
       } catch (e) {
         if (gen !== generation) return;
         if (e.missingItem) {
@@ -731,7 +740,7 @@
         if (action === 'remove') toggle(draft[index], false);
         return;
       }
-      if (busy || multiple() || pendingEdit || !confirm(`確定收回第 ${group.seq} 組？`)) return;
+      if (busy || multiple() || pendingEdit || !confirm(`確定收回${groupName(group)}？`)) return;
       const gen = generation, sid = selected; busy = true; render();
       try {
         if (win.navigator.onLine === false) throw new Error('offline');
@@ -747,6 +756,43 @@
         });
         if (gen === generation) { if (editing?.id === group.id) clearEditor(); message = '任務組已收回。'; }
       } catch (_) { if (gen === generation) fail(() => changeGroup(group, 'recall')); }
+      finally { if (gen === generation) { busy = false; render(); } }
+    }
+    // 刪除已收回的組（派錯重派用）。只限學生完全沒點過（沒有任何事件）且沒出過類題卷的組；
+    // 規則只准刪已收回的組。學生事件只能寫進 status 為 assigned 的組（規則 assignedEvent），
+    // 收回後不會再多，所以在交易裡先查事件再刪不會漏。摘要只有 lastAssignedGroupId 可能指向它
+    // （收回時已移出 activeGroups）；指到它就改指最近建立的另一組，沒有就 null。seq 範圍不動。
+    const DELETE_BLOCKED = { seen: '學生點過這組，要保留觀看紀錄，不能刪除。', practice: '這組已經出過類題卷，不能刪除。' };
+    async function deleteGroup(group, confirmed = false) {
+      if (busy || multiple() || pendingEdit || group.status !== 'recalled') return;
+      if (!confirmed && !confirm(`確定刪除${groupName(group)}？刪除後無法復原，只能從每天 21:00 的本機備份救回。`)) return;
+      const gen = generation, sid = selected, r = rec(); busy = true; render();
+      try {
+        if (win.navigator.onLine === false) throw new Error('offline');
+        const result = await sdk.runTransaction(sdk.db, async tx => {
+          live(gen);
+          const summary = await readSummary(tx, sid), ref = sdk.doc(collectionRef(sid, 'groups'), group.id), snap = await tx.get(ref);
+          if (!snap.exists()) return 'gone';
+          const data = snap.data();
+          if (data.status !== 'recalled') return 'changed';
+          if (data.practice?.papers?.length) return 'practice';
+          const seen = await sdk.getDocsFromServer(sdk.query(collectionRef(sid, 'events'), sdk.where('groupId', '==', group.id), sdk.limit(1)));
+          if (seen.docs.length) return 'seen';
+          let last;
+          if (summary.lastAssignedGroupId === group.id) {
+            const recent = await sdk.getDocsFromServer(sdk.query(collectionRef(sid, 'groups'), sdk.orderBy('createdAt', 'desc'), sdk.limit(2)));
+            last = recent.docs.find(d => d.id !== group.id)?.id || null;
+          }
+          live(gen);
+          tx.delete(ref);
+          if (last !== undefined) tx.set(studentRef(sid), { ...summary, lastAssignedGroupId: last });
+          return 'deleted';
+        });
+        if (gen !== generation) return;
+        if (result === 'seen' || result === 'practice') { (r.undeletable = r.undeletable || new Map()).set(group.id, result); message = DELETE_BLOCKED[result]; }
+        else if (result === 'changed') message = '這組狀態已改變，請重新確認。';
+        else { r.expanded?.delete(group.id); dropGroup?.(group.id); message = result === 'gone' ? '這組已經刪除。' : '已刪除這組。'; }
+      } catch (_) { if (gen === generation) fail(() => deleteGroup(group, true)); }
       finally { if (gen === generation) { busy = false; render(); } }
     }
     function nameDialog(type, template) {
@@ -823,7 +869,7 @@
         + (logic.shortPlayback(e, seconds) ? '・播放較短' : '');
     }
     function groupPanel(title, group, d) {
-      return el('section', { class: 'group-card' }, el('h3', { text: title + (group ? `・第 ${group.seq} 組` : '') }),
+      return el('section', { class: 'group-card' }, el('h3', { text: title }),
         !group ? el('p', { class: 'muted', text: '目前沒有' }) : el('ol', { class: 'report-list' }, group.items.map(i => {
           const pending = d.pending.find(e => e.gid === i.gid);
           const text = i.report?.result === 'ok' ? '看懂' : i.report?.result === 'ask' ? (pending ? '待問' : '已解決')
@@ -911,25 +957,37 @@
       return el('small', { class: 'badge practice', title: papers.map(p => `${p.paperId}：${(p.gids || []).length} 題講解`).join('；'),
         text: `已出類題・卷號 ${ids.join('、')}${papers.length > 3 ? ` 等 ${papers.length} 份` : ''}` });
     }
+    // 展開積木時，has_variant 只在目錄裡（組內是快照）：缺哪章就背景補載，載好重畫；失敗就不顯示標記，不擋其他功能。
+    function expandCatalogs(g) {
+      const gen = generation;
+      if (g.items.every(i => catalogs.has(`${i.book}_${i.chapter}`))) return;
+      ensureCatalogs(g.items, gen).then(() => { if (gen === generation) render(); }, () => {});
+    }
     function groupRow(g, d, currentId) {
       const r = rec(), position = g.items.findIndex(i => !i.done) + 1;
       const status = g.status === 'recalled' ? '已收回' : g.complete ? '已完成' : g.id === currentId ? `進行中 ${position}/${g.items.length}` : '排隊中';
       const seconds = g.items.reduce((sum, i) => sum + (metadata(i)?.duration_s || 0), 0);
       const expanded = r.expanded?.has(g.id);
+      // 已收回的組：畫面上已知有卷號或學生事件就直接顯示原因、不給刪除鈕；不知道的（事件還沒載入）交給交易裡的檢查。
+      const blocked = g.status !== 'recalled' ? null : r.undeletable?.get(g.id)
+        || (g.practice?.papers?.length ? 'practice' : (r.events || []).some(e => e.groupId === g.id && e.by === 'student') ? 'seen' : null);
       return el('section', { class: 'group-card', 'data-group': g.id },
-        el('div', { class: 'group-heading' }, el('h3', { text: `第 ${g.seq} 組・${status}` }),
+        el('div', { class: 'group-heading' }, el('h3', { text: status }),
           el('small', { text: `${g.items.length} 個積木・影片總長 ${duration(seconds)}` }),
           practiceNote(g)),
         button(expanded ? '收合積木' : '展開積木', () => {
           if (!r.expanded) r.expanded = new Set();
-          if (expanded) r.expanded.delete(g.id); else { r.expanded.add(g.id); expandEvents?.(g); }
+          if (expanded) r.expanded.delete(g.id); else { r.expanded.add(g.id); expandEvents?.(g); expandCatalogs(g); }
           render();
-        }, { 'aria-expanded': !!expanded, 'aria-label': `展開第 ${g.seq} 組` }),
-        g.status === 'assigned' ? button('編輯這組', () => beginEdit(g), { 'aria-label': `編輯第 ${g.seq} 組`, disabled: busy || !!pendingEdit || !!pendingAssign || !!batch }) : null,
+        }, { 'aria-expanded': !!expanded }),
+        blocked ? el('small', { class: 'muted', text: DELETE_BLOCKED[blocked] }) : null,
+        g.status === 'recalled' && !blocked ? button('刪除這組', () => deleteGroup(g), { class: 'danger', disabled: busy || !!pendingEdit || !!pendingAssign || !!batch }) : null,
+        g.status === 'assigned' ? button('編輯這組', () => beginEdit(g), { disabled: busy || !!pendingEdit || !!pendingAssign || !!batch }) : null,
         expanded ? el('ol', { class: 'report-list' }, g.items.map(i => {
           const pending = d.pending.find(e => e.gid === i.gid);
           return el('li', null, thumbnail(i), el('div', null, el('strong', { text: label(i) }),
             el('small', { text: place(i) }), el('small', { class: 'viewing', text: viewing(i, d) })),
+            hasVariant(i) ? el('small', { class: 'badge variant', text: '有類題', title: '選題工具可以出這題講解的類題' }) : null,
             el('span', { class: pending ? 'badge ask' : 'badge', text: i.report?.result === 'again' ? '再看一次' : i.done ? pending ? '待問老師' : i.terminal?.result === 'ok' ? '看懂了' : '已回報' : '未回報' }));
         })) : null);
     }
@@ -1018,7 +1076,7 @@
       const listed = logic.orderGroups([...active, ...completed, ...(showRecalled ? d.groups.filter(g => g.status === 'recalled') : [])]);
       const lockedGids = new Set(editProgress().filter(i => i.done).map(i => i.gid));
       return el('section', { class: 'column selected', id: 'selected-column' },
-        editing ? el('div', { class: 'editing-banner', role: 'status' }, el('strong', { text: `正在編輯：第 ${editing.group.seq} 組` }), button('結束編輯', endEdit, { disabled: busy || !!pendingEdit })) : null,
+        editing ? el('div', { class: 'editing-banner', role: 'status' }, el('strong', { text: `正在編輯：${groupName(editing.group)}` }), button('結束編輯', endEdit, { disabled: busy || !!pendingEdit })) : null,
         el('div', { class: 'column-title' }, el('h2', { text: multiple() ? '多人指派' : r.name }), el('small', { text: multiple() ? `${checked.size} 位學生` : r.className })),
         !multiple() ? quizPanel(r) : null,
         !multiple() ? [el('h2', { text: '任務組清單' }),
@@ -1029,7 +1087,7 @@
             const i = d.groups.find(g => g.id === e.groupId)?.items.find(i => i.gid === e.gid) || { gid: e.gid };
             return el('div', { class: 'older-ask' }, el('div', null, el('span', { text: `${place(i)}・${label(i)}・待問` }), el('small', { class: 'viewing', text: viewing(i, d) })), button('已解決', () => resolve(e)));
           })] : null,
-        el('section', { class: 'draft' }, el('div', { class: 'column-title' }, el('h3', { text: editing ? `編輯第 ${editing.group.seq} 組` : '新的一組' }), el('small', { text: `${draft.length} / 50 個` })),
+        el('section', { class: 'draft' }, el('div', { class: 'column-title' }, el('h3', { text: editing ? '編輯這組' : '新的一組' }), el('small', { text: `${draft.length} / 50 個` })),
           draft.length ? el('p', { class: 'variant-count', text: `本組 ${draft.filter(hasVariant).length} 題講解有類題` }) : null,
           editing ? el('label', { class: 'insert-position' }, '新增積木的位置',
             el('select', { 'aria-label': '插入位置', value: insertBefore ?? '', on: { change: e => { insertBefore = e.target.value === '' ? null : Number(e.target.value); } } },
@@ -1201,7 +1259,7 @@
       win.setInterval(() => { if (ready && !busy) render(); }, 30000);
     }
     return { init, load, signOut, select, toggle, move, moveTo, sortDraft, assign, resolve, chooseChapter, preview, checkStudent, cancelDialog, beginEdit, endEdit, saveGroup,
-      prepareBatch, sendBatch, retryBatch, changeGroup, applyTemplate, continueLast };
+      prepareBatch, sendBatch, retryBatch, changeGroup, deleteGroup, applyTemplate, continueLast };
   }
   return { create, quizQualified, quizCount };
 });

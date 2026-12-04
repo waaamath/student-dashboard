@@ -182,7 +182,7 @@ const Video = (() => {
     const d = VideoLogic.summaryStatus(parentSummary);
     if (!d.known) return '資料同步中';
     const ask = d.askCount ? `・待問 ${d.askCount}` : '';
-    if (d.current) return `第 ${d.current.seq} 組・完成 ${d.current.doneGids.length}/${d.current.gids.length}${ask}`;
+    if (d.current) return `這組完成 ${d.current.doneGids.length}/${d.current.gids.length}${ask}`;
     return parentSummary.lastAssignedGroupId ? `等老師安排下一組${ask}` : '目前沒有影片任務';
   }
   function parentCard(st) {
@@ -389,10 +389,10 @@ const Video = (() => {
         el('div', { class: 'video-tap', on: { click: togglePlayer } }),
         el('div', { class: 'video-cover' },
           el('strong', { text: label(flow.item) }),
-          el('small', { text: `第 ${flow.group.seq} 組・本組第 ${index} 個・${place(flow.item)}` }),
+          el('small', { text: `本組第 ${index} 個・${place(flow.item)}` }),
           plain(preview ? '▶ 播放' : '載入中…', startPlayer, { class: 'primary video-start' }),
           button(flow.review ? '返回已完成清單' : '返回影片任務', () => { leave(); notify(); }),
-          el('small', { class: 'video-build', text: '版本 1129-1' })),
+          el('small', { class: 'video-build', text: '版本 1203-1' })),
         el('div', { class: 'video-bar' },
           plain('▶', togglePlayer, { class: 'video-toggle', 'aria-label': '暫停或播放' }),
           el('input', { class: 'video-seek', type: 'range', min: '0', max: '1000', value: '0', 'aria-label': '播放進度',
@@ -403,7 +403,7 @@ const Video = (() => {
           button('我看完了', finish))));
     } else if (flow) {
       nodes.push(button(flow.review ? '返回已完成清單' : '返回影片任務', () => { leave(); notify(); }));
-      nodes.push(el('p', { class: 'video-eyebrow', text: `第 ${flow.group.seq} 組・本組第 ${flow.group.items.findIndex(i => i.gid === flow.item.gid) + 1} 個` }),
+      nodes.push(el('p', { class: 'video-eyebrow', text: `本組第 ${flow.group.items.findIndex(i => i.gid === flow.item.gid) + 1} 個` }),
         el('h2', { text: label(flow.item) }), el('p', { text: place(flow.item) }));
       nodes.push(el('h3', { text: '這次看得怎麼樣？' }), el('div', { class: 'video-reports' },
         button('看懂了', () => report('ok'), true), button('再看一次', () => report('again')), button('還是不懂', () => report('ask'))));
@@ -415,7 +415,7 @@ const Video = (() => {
       else if (!groups.length) nodes.push(el('h2', { text: '目前沒有影片任務' }));
       else if (!d.current) nodes.push(el('h2', { text: g ? '這組完成了，等老師安排下一組' : '等待老師安排' }));
       if (g) {
-        nodes.push(el('p', { class: 'video-progress', text: `第 ${g.seq} 組・${g.doneCount}/${g.items.length}` }));
+        nodes.push(el('p', { class: 'video-progress', text: `這組進度 ${g.doneCount}/${g.items.length}` }));
         if (d.current) nodes.push(button('繼續', () => open(g, g.items.find(i => !i.done)), true));
         nodes.push(list(g, d));
       }
