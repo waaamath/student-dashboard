@@ -14,7 +14,7 @@ const Video = (() => {
   let unsubs = [], eventUnsub, eventKey = '', status = 'idle', error = '', retryAction;
   let host, flow = null, player, playerTicket = 0, busy = false, readyEvents = false;
   let preview = null, ytPromise, shownSig = null, shownPage = null;
-  let playerReady = false, ticker = null, seeking = false, viewportBefore = null;
+  let playerReady = false, ticker = null, seeking = false, viewportBefore = null, barTimer = null;
   // 已完成清單：screen 決定沒有播放時顯示哪一頁；library 是點開時讀一次的全部組（不監聽）。
   // reviewId 讓重看的舊組在播放期間跟著監聽，組被收回時 syncFlow 會照常離開。
   let screen = 'list', library = null, reviewId = null, libraryTicket = 0, openChapters = new Set();
@@ -28,7 +28,8 @@ const Video = (() => {
     ['resize', 'orientationchange'].forEach(name => window.addEventListener(name, () => { fitClip(); setTimeout(fitClip, 300); }));
     ['fullscreenchange', 'webkitfullscreenchange'].forEach(name => document.addEventListener(name, () => {
       // 跳出全螢幕（例如按手機的返回鍵）就當作看到這裡，直接進回報頁。
-      if (!document.fullscreenElement && !document.webkitFullscreenElement && flow && flow.page === 'play' && flow.entered) finish();
+      // iPhone 系統全螢幕收不到退出事件，也從不設 entered：學生回來後自己按「我看完了」。
+      if (!document.fullscreenElement && !document.webkitFullscreenElement && flow && flow.page === 'play' && flow.entered && !flow.native) finish();
       else { fitClip(); setTimeout(fitClip, 300); }
     }));
     document.addEventListener('visibilitychange', () => {
@@ -386,20 +387,21 @@ const Video = (() => {
       const plain = (text, click, props = {}) => el('button', { text, on: { click }, ...props });
       nodes.push(el('div', { class: 'video-stage' },
         el('div', { class: 'video-player', 'aria-label': '影片播放器' }),
-        el('div', { class: 'video-tap', on: { click: togglePlayer } }),
+        el('div', { class: 'video-tap', on: { click: tapVideo } }),
         el('div', { class: 'video-cover' },
           el('strong', { text: label(flow.item) }),
           el('small', { text: `本組第 ${index} 個・${place(flow.item)}` }),
           plain(preview ? '▶ 播放' : '載入中…', startPlayer, { class: 'primary video-start' }),
           button(flow.review ? '返回已完成清單' : '返回影片任務', () => { leave(); notify(); }),
-          el('small', { class: 'video-build', text: '版本 1203-1' })),
-        el('div', { class: 'video-bar' },
-          plain('▶', togglePlayer, { class: 'video-toggle', 'aria-label': '暫停或播放' }),
+          el('small', { class: 'video-build', text: '版本 1204-1' })),
+        // 控制列疊在影片下緣、不佔高度；約 3 秒沒操作就收起（暫停也收，不遮板書），點一下影片叫回來（見 tapVideo、barPinned）。
+        el('div', { class: 'video-bar', on: { pointerdown: () => scheduleBarHide() } },
+          plain('▶', () => { scheduleBarHide(); togglePlayer(); }, { class: 'video-toggle', 'aria-label': '暫停或播放' }),
           el('input', { class: 'video-seek', type: 'range', min: '0', max: '1000', value: '0', 'aria-label': '播放進度',
-            on: { input: e => { seeking = true; showTime(e.target.value / 1000 * duration()); },
-              change: e => { seekTo(e.target.value / 1000 * duration()); seeking = false; } } }),
+            on: { input: e => { seeking = true; clearBarTimer(); showTime(e.target.value / 1000 * duration()); },
+              change: e => { seekTo(e.target.value / 1000 * duration()); seeking = false; scheduleBarHide(); } } }),
           el('span', { class: 'video-time', text: '0:00 / 0:00' }),
-          plain('1x', cycleRate, { class: 'video-rate', 'aria-label': '播放速度' }),
+          plain('1x', () => { scheduleBarHide(); cycleRate(); }, { class: 'video-rate', 'aria-label': '播放速度' }),
           button('我看完了', finish))));
     } else if (flow) {
       nodes.push(button(flow.review ? '返回已完成清單' : '返回影片任務', () => { leave(); notify(); }));
@@ -476,8 +478,57 @@ const Video = (() => {
   }
   const stage = () => host && host.querySelector('.video-stage');
   let playing = false;
+  /**
+   * iPhone 改用系統全螢幕：不支援一般元素全螢幕的 iOS 裝置，播放器用 playsinline 0，
+   * 由自家播放鈕呼叫 playVideo() 叫出系統播放器（2026-12-04 實機確認）。其他裝置維持現行路徑。
+   * 每次開影片時才判斷，不在載入時算死。
+   */
+  function nativeFullscreen() {
+    try {
+      const d = typeof document !== 'undefined' ? document : {};
+      const proto = typeof Element !== 'undefined' && Element.prototype;
+      const canElFs = !!(d.fullscreenEnabled || d.webkitFullscreenEnabled)
+        && !!(proto && (proto.requestFullscreen || proto.webkitRequestFullscreen));
+      const nav = typeof navigator !== 'undefined' ? navigator : {};
+      const isIOS = /iPhone|iPod|iPad/.test(nav.userAgent || '') || (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1);
+      return !canElFs && isIOS;
+    } catch (_) { return false; }
+  }
+  const BAR_HIDE_MS = 3000;
+  function clearBarTimer() {
+    if (barTimer) { clearTimeout(barTimer); barTimer = null; }
+  }
+  function barHidden() {
+    const node = stage();
+    return !!(node && node.classList && node.classList.contains('bar-hidden'));
+  }
+  /**
+   * 控制列常駐、不收起的情況：還沒開始播放（封面還在）、播完停在最後畫面、正在拖時間條、
+   * iPhone 路徑且沒在播放（學生從系統全螢幕回來要馬上看得到「我看完了」）。
+   * 其餘（播放中、非 iPhone 的暫停）約 3 秒沒操作就收起，暫停抄筆記時不遮影片下緣。
+   */
+  function barPinned() {
+    const node = stage();
+    const started = !!(node && node.classList && node.classList.contains('is-started'));
+    return !flow || !started || !!flow.atEnd || seeking || (!!flow.native && !playing);
+  }
+  /** 顯示控制列，並重新計時約 3 秒後收起（常駐情況除外）。每次操作都呼叫。 */
+  function scheduleBarHide() {
+    clearBarTimer();
+    const node = stage();
+    if (node && node.classList) node.classList.remove('bar-hidden');
+    if (barPinned()) return;
+    const ticket = playerTicket;
+    barTimer = setTimeout(() => {
+      barTimer = null;
+      const target = stage();
+      if (ticket !== playerTicket || !flow || flow.page !== 'play' || barPinned()) return;
+      if (target && target.classList) target.classList.add('bar-hidden');
+    }, BAR_HIDE_MS);
+  }
   /** 開始播放後封面就不再出現：暫停時畫面停在那一格、完全不遮，學生可以看著抄筆記。 */
   function setPlaying(on) {
+    const was = playing;
     playing = on;
     const node = stage();
     if (node && node.classList) {
@@ -486,9 +537,16 @@ const Video = (() => {
     }
     const toggle = host && host.querySelector('.video-toggle');
     if (toggle) toggle.textContent = on ? '⏸' : '▶';
+    // 播放／暫停切換時叫出控制列並重新計時（常駐情況見 barPinned）；播放中重複的 PLAYING 不重設計時。
+    if (on !== was) scheduleBarHide();
   }
   function togglePlayer() {
     if (playing) pausePlayer(); else startPlayer();
+  }
+  /** 點影片：控制列收起時只叫出控制列（不播放也不暫停）；控制列顯示中才切換播放／暫停。 */
+  function tapVideo() {
+    if (barHidden()) { scheduleBarHide(); return; }
+    togglePlayer();
   }
   /** 看完、按「我看完了」或跳出全螢幕：收掉播放器，進回報頁。 */
   function finish() {
@@ -498,10 +556,16 @@ const Video = (() => {
   /** 自己的播放鈕：點下去才有權限進全螢幕並開始播放。 */
   function startPlayer() {
     const node = stage();
-    if (preview) { if (node) enterFullscreen(node); if (flow) flow.entered = true; setPlaying(true); return; }
+    // iPhone 路徑：playVideo() 會叫出系統全螢幕，不對元素要求全螢幕，也不設 entered（收不到退出事件）。
+    if (preview) {
+      if (flow && !flow.native) { if (node) enterFullscreen(node); flow.entered = true; }
+      setPlaying(true); return;
+    }
     if (!player || !playerReady || !flow) return;
-    if (node && !document.fullscreenElement && !document.webkitFullscreenElement) enterFullscreen(node);
-    flow.entered = true;
+    if (!flow.native) {
+      if (node && !document.fullscreenElement && !document.webkitFullscreenElement) enterFullscreen(node);
+      flow.entered = true;
+    }
     try {
       if (flow.atEnd) { flow.atEnd = false; player.seekTo(0, true); }
       player.playVideo();
@@ -567,7 +631,7 @@ const Video = (() => {
   }
   function newFlow(group, item) {
     return { group, item, page: 'play', opened: now(), played: 0, playingAt: null, rate: 1,
-      startId: null, reportEvent: null };
+      startId: null, reportEvent: null, native: nativeFullscreen() };
   }
   function stopClock() {
     if (!flow) return;
@@ -576,6 +640,7 @@ const Video = (() => {
   }
   function destroyPlayer() {
     stopClock(); playerTicket++; playerReady = false; seeking = false; playing = false;
+    clearBarTimer();
     if (ticker) { clearInterval(ticker); ticker = null; }
     if (player) { try { player.destroy(); } catch (_) { /* not ready */ } player = null; }
   }
@@ -721,7 +786,7 @@ const Video = (() => {
     const f = flow, ticket = ++playerTicket, target = host.querySelector('.video-player');
     if (!target || player) return;
     if (preview) {
-      target.append(el('div', { class: 'video-placeholder', text: '虛構播放器預覽・不連 YouTube' })); return;
+      target.append(el('div', { class: 'video-placeholder', text: '虛構播放器預覽・不連 YouTube' + (f.native ? '・iPhone 系統全螢幕路徑' : '') })); return;
     }
     try {
       await youtube();
@@ -733,7 +798,8 @@ const Video = (() => {
       player = new YT.Player(mount, {
         videoId: f.item.youtubeId, width: '100%', height: '100%',
         // 控制列用自己的：YouTube 的按鈕、標題與相關影片都不顯示，學生也點不出去。
-        playerVars: { playsinline: 1, rel: 0, controls: 0, fs: 0, disablekb: 1, iv_load_policy: 3, origin: location.origin },
+        // iPhone（f.native）用 playsinline 0：按播放時由系統全螢幕播放器接手。
+        playerVars: { playsinline: f.native ? 0 : 1, rel: 0, controls: 0, fs: 0, disablekb: 1, iv_load_policy: 3, origin: location.origin },
         events: {
           onReady: () => {
             if (flow !== f) return;
