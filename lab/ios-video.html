@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>iOS 影片全螢幕測試</title>
+<style>
+  :root { --bg:#f5f6f8; --fg:#1d2330; --muted:#5b6475; --line:#d6dae2; --accent:#2a6df4; --warn:#b45309; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --bg:#15181f; --fg:#e8ebf1; --muted:#9aa3b2; --line:#2d3340; --accent:#6ea0ff; --warn:#f5b35b; }
+  }
+  :root[data-theme="dark"] { --bg:#15181f; --fg:#e8ebf1; --muted:#9aa3b2; --line:#2d3340; --accent:#6ea0ff; --warn:#f5b35b; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); }
+  body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "PingFang TC", "Microsoft JhengHei", sans-serif; padding: 16px; max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  ol.steps { margin: 0 0 12px; padding-left: 22px; font-size: 14px; color: var(--muted); }
+  ol.steps li { margin-bottom: 2px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  button { min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--fg); font: inherit; cursor: pointer; flex: 1 1 auto; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) button { background: #222731; } }
+  :root[data-theme="dark"] button { background: #222731; }
+  button.on { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  input[type="text"] { min-height: 44px; flex: 1 1 200px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: #fff; color: var(--fg); }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) input[type="text"] { background: #222731; } }
+  :root[data-theme="dark"] input[type="text"] { background: #222731; }
+  .status { font-size: 13px; color: var(--muted); margin: 6px 0; word-break: break-all; }
+  .status b { color: var(--fg); }
+  .wrap { position: relative; width: 100%; padding-top: 56.25%; background: #000; margin: 8px 0; }
+  .slot { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  .slot iframe, .slot > div { width: 100% !important; height: 100% !important; }
+  .label { font-size: 13px; color: var(--muted); margin-top: 8px; }
+  .warn { color: var(--warn); font-size: 13px; }
+  #log { font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; background: #fff; color: #1d2330; border: 1px solid var(--line); border-radius: 8px; padding: 8px; height: 45vh; min-height: 200px; overflow-y: auto; -webkit-overflow-scrolling: touch; white-space: pre-wrap; word-break: break-all; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) #log { background: #0e1117; color: #d7dde8; } }
+  :root[data-theme="dark"] #log { background: #0e1117; color: #d7dde8; }
+  #copybox { width: 100%; height: 120px; font: 12px monospace; margin-top: 8px; display: none; }
+  .e-err { color: #c2410c; font-weight: 700; }
+  .e-state { color: #1d4ed8; }
+</style>
+</head>
+<body>
+<h1>iPhone 影片全螢幕測試</h1>
+<ol class="steps">
+  <li>請用 iPhone 開這一頁，手機的「直向鎖定」先關掉。</li>
+  <li>等下面出現影片（預設是「② 新做法」），<b>直接點影片中間的播放鈕</b>。</li>
+  <li>看畫面有沒有自動變成全螢幕；把手機橫拿，看影片有沒有佔滿螢幕，<b>截一張圖</b>。</li>
+  <li>在全螢幕裡按暫停，等 10 秒再播。</li>
+  <li>按左上角「完成」或「X」退出全螢幕，看影片是停住還是繼續播，<b>再截一張圖</b>。</li>
+  <li>再點一次播放，看能不能回到全螢幕；按「跳到結尾前 5 秒」讓它播完，看最後出現什麼畫面，<b>截圖</b>。</li>
+  <li>有空的話，再按「⑥」重做第 2～5 步（差別是要自己按影片右下角的全螢幕鈕）。</li>
+  <li>最後按最下面的「複製紀錄」，把文字和截圖一起傳回來。謝謝！</li>
+</ol>
+<p class="label">①③④⑤ 是其他對照組合（要按下方「▶ 播放」鈕），沒有特別交代可以不用測。</p>
+
+<div id="idBox" class="row" style="display:none">
+  <input id="idInput" type="text" placeholder="貼上 YouTube 影片 ID 或網址" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <button id="idGo" type="button">使用此影片</button>
+</div>
+<div class="status">影片 ID：<b id="vidShow">（未設定）</b>　目前組合：<b id="comboShow">無</b></div>
+
+<div class="wrap" id="wrap"><div class="slot" id="slot"></div></div>
+
+<div class="label">切換組合（切換會重建播放器）</div>
+<div class="row">
+  <button type="button" class="combo" data-combo="1">① 自家鈕 ctrl0 fs0 inline</button>
+  <button type="button" class="combo" data-combo="2">② 新做法：直接點影片（自動全螢幕）</button>
+  <button type="button" class="combo" data-combo="3">③ 自家鈕 ctrl0 fs1</button>
+  <button type="button" class="combo" data-combo="4">④ 自家鈕 ctrl1 fs1</button>
+  <button type="button" class="combo" data-combo="5">⑤ 對照 playsinline1（現況）</button>
+  <button type="button" class="combo" data-combo="6">⑥ 直接點影片（留在頁面，自己按全螢幕鈕）</button>
+</div>
+
+<div class="row">
+  <button type="button" id="bPlay" disabled>▶ 播放</button>
+  <button type="button" id="bPause" disabled>⏸ 暫停</button>
+  <button type="button" id="bRate" disabled>倍速 1x</button>
+  <button type="button" id="bEnd" disabled>跳到結尾前 5 秒</button>
+</div>
+<div class="row">
+  <button type="button" id="bAutoEnd" aria-pressed="false" disabled>結尾前 0.4 秒自行暫停：關</button>
+  <button type="button" id="bFs" disabled>測試容器全螢幕（requestFullscreen）</button>
+</div>
+
+<div class="row">
+  <button type="button" id="bCopy">複製紀錄</button>
+  <button type="button" id="bClear">清除紀錄</button>
+</div>
+<textarea id="copybox" readonly></textarea>
+<div class="label">事件紀錄（最新在下；mm:ss.mmm 為頁面開啟後相對時間）</div>
+<div id="log"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var T0 = Date.now();
+  var logEl = document.getElementById('log');
+  var copybox = document.getElementById('copybox');
+  var player = null;
+  var combo = 0;
+  var videoId = '';
+  var mountSeq = 0;
+  var rateList = [1, 1.25, 1.5, 2];
+  var rateIdx = 0;
+  var autoEnd = false;
+  var stateNames = { '-1': 'UNSTARTED', '0': 'ENDED', '1': 'PLAYING', '2': 'PAUSED', '3': 'BUFFERING', '5': 'CUED' };
+  var playedMs = 0;
+  var playingAt = null;
+  var lastBeat = Date.now();
+  var lastSummary = Date.now();
+  var beats = 0;
+  var ytReady = false;
+  var endPausedAt = -1;
+
+  var COMBOS = {
+    1: { playsinline: 0, controls: 0, fs: 0 },
+    2: { playsinline: 0, controls: 1, fs: 1 },
+    3: { playsinline: 0, controls: 0, fs: 1 },
+    4: { playsinline: 0, controls: 1, fs: 1 },
+    5: { playsinline: 1, controls: 0, fs: 0 },
+    6: { playsinline: 1, controls: 1, fs: 1 }
+  };
+  var COMBO_NAMES = {
+    1: '① 自家鈕 playsinline0 controls0 fs0',
+    2: '② 直點 playsinline0 controls1 fs1',
+    3: '③ 自家鈕 playsinline0 controls0 fs1',
+    4: '④ 自家鈕 playsinline0 controls1 fs1',
+    5: '⑤ 對照 playsinline1 controls0 fs0（現況）',
+    6: '⑥ 直點 playsinline1 controls1 fs1'
+  };
+
+  function $(id) { return document.getElementById(id); }
+
+  function stamp() {
+    var ms = Date.now() - T0;
+    var s = Math.floor(ms / 1000);
+    var m = Math.floor(s / 60);
+    var pad = function (n, w) { var t = String(n); while (t.length < w) { t = '0' + t; } return t; };
+    return pad(Math.floor(m), 2) + ':' + pad(s % 60, 2) + '.' + pad(ms % 1000, 3);
+  }
+
+  function log(msg, cls) {
+    var line = document.createElement('div');
+    line.textContent = stamp() + '  ' + msg;
+    if (cls) { line.className = cls; }
+    logEl.appendChild(line);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function vpText() {
+    var vv = window.visualViewport;
+    return 'inner=' + window.innerWidth + '×' + window.innerHeight +
+      ' visualViewport=' + (vv ? (vv.width + '×' + vv.height) : '無');
+  }
+
+  function stateName(code) {
+    var n = stateNames[String(code)];
+    return n ? n : String(code);
+  }
+
+  function fsText() {
+    return 'fullscreenElement=' + (document.fullscreenElement ? '有' : '無') +
+      ' webkitFullscreenElement=' + (document.webkitFullscreenElement ? '有' : '無');
+  }
+
+  function parseId(s) {
+    s = String(s || '').replace(/^\s+|\s+$/g, '');
+    var m = s.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([A-Za-z0-9_-]{11})/);
+    if (m) { return m[1]; }
+    m = s.match(/^([A-Za-z0-9_-]{11})$/);
+    return m ? m[1] : '';
+  }
+
+  function getParam(name) {
+    var q = window.location.search.replace(/^\?/, '');
+    var parts = q.split('&');
+    for (var i = 0; i < parts.length; i++) {
+      var kv = parts[i].split('=');
+      if (decodeURIComponent(kv[0]) === name) {
+        return decodeURIComponent((kv[1] || '').replace(/\+/g, ' '));
+      }
+    }
+    return '';
+  }
+
+  function setVideo(id) {
+    videoId = id;
+    $('vidShow').textContent = id;
+    setButtons(true);
+    log('影片 ID 已設定（僅存在本頁記憶體，未送出任何伺服器）');
+    if (window.YT && window.YT.Player) { build(combo || 2); }
+  }
+
+  function setButtons(on) {
+    var ids = ['bPlay', 'bPause', 'bRate', 'bEnd', 'bAutoEnd', 'bFs'];
+    for (var i = 0; i < ids.length; i++) { $(ids[i]).disabled = !on; }
+  }
+
+  function markCombo(n) {
+    var btns = document.querySelectorAll('button.combo');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].className = (Number(btns[i].getAttribute('data-combo')) === n) ? 'combo on' : 'combo';
+    }
+    $('comboShow').textContent = n ? COMBO_NAMES[n] : '無';
+  }
+
+  function destroyPlayer() {
+    stopClock();
+    if (player && player.destroy) {
+      try { player.destroy(); } catch (e) { log('destroy 例外：' + e, 'e-err'); }
+    }
+    player = null;
+    $('slot').innerHTML = '';
+  }
+
+  function build(n) {
+    if (!videoId) { log('尚未設定影片 ID，無法建立播放器', 'e-err'); return; }
+    if (!(window.YT && window.YT.Player)) {
+      log('YouTube IFrame API 尚未載入（file:// 或無網路時常見）', 'e-err');
+      return;
+    }
+    destroyPlayer();
+    combo = n;
+    markCombo(n);
+    mountSeq++;
+    var mountId = 'ytmount' + mountSeq;
+    var holder = document.createElement('div');
+    holder.id = mountId;
+    $('slot').appendChild(holder);
+    var pv = {
+      playsinline: COMBOS[n].playsinline,
+      controls: COMBOS[n].controls,
+      fs: COMBOS[n].fs,
+      rel: 0,
+      disablekb: 1,
+      iv_load_policy: 3
+    };
+    var isHttp = /^https?:$/.test(window.location.protocol);
+    if (isHttp) { pv.origin = window.location.origin; }
+    log('建立播放器 組合' + n + ' playerVars=' + JSON.stringify(pv) + (isHttp ? '' : '（非 http，未帶 origin）'));
+    rateIdx = 0;
+    $('bRate').textContent = '倍速 1x';
+    endPausedAt = -1;
+    try {
+      player = new YT.Player(mountId, {
+        width: '100%',
+        height: '100%',
+        videoId: videoId,
+        playerVars: pv,
+        events: {
+          onReady: onReady,
+          onStateChange: onState,
+          onError: function (e) { log('onError code=' + (e && e.data), 'e-err'); },
+          onAutoplayBlocked: function () { log('onAutoplayBlocked（程式呼叫播放被擋）', 'e-err'); },
+          onPlaybackRateChange: function (e) {
+            var r = player && player.getPlaybackRate ? player.getPlaybackRate() : '?';
+            log('onPlaybackRateChange data=' + (e && e.data) + ' getPlaybackRate()=' + r);
+          }
+        }
+      });
+    } catch (ex) {
+      log('new YT.Player 例外：' + ex, 'e-err');
+    }
+  }
+
+  function onReady() {
+    log('onReady');
+    var ifr = document.querySelector('#slot iframe');
+    if (ifr) {
+      log('iframe allow="' + (ifr.getAttribute('allow') || '') + '" allowfullscreen=' +
+        (ifr.hasAttribute('allowfullscreen') ? '有' : '無'));
+    } else {
+      log('onReady 時找不到 iframe', 'e-err');
+    }
+    try { log('duration=' + player.getDuration() + ' currentTime=' + player.getCurrentTime()); } catch (e) { }
+  }
+
+  function onState(e) {
+    var code = e && e.data;
+    log('onStateChange ' + stateName(code) + ' (' + code + ')', 'e-state');
+    var now = Date.now();
+    if (code === 1) {
+      if (playingAt === null) { playingAt = now; }
+    } else if (playingAt !== null) {
+      playedMs += now - playingAt;
+      playingAt = null;
+    }
+  }
+
+  function playedSec() {
+    var extra = playingAt !== null ? (Date.now() - playingAt) : 0;
+    return ((playedMs + extra) / 1000).toFixed(1);
+  }
+
+  function stopClock() {
+    if (playingAt !== null) { playedMs += Date.now() - playingAt; playingAt = null; }
+  }
+
+  // 心跳：250ms，只在間隔 >1000ms 或每 5 秒摘要時印
+  function beat() {
+    var now = Date.now();
+    var gap = now - lastBeat;
+    lastBeat = now;
+    beats++;
+    if (gap > 1000) { log('計時器停頓 ' + gap + ' ms', 'e-err'); }
+    if (player && player.getCurrentTime && player.getDuration) {
+      var dur = 0, cur = 0, st = '?';
+      try {
+        dur = player.getDuration();
+        cur = player.getCurrentTime();
+        st = stateName(player.getPlayerState());
+      } catch (e) { }
+      if (autoEnd && dur > 0 && cur > 0 && dur - cur <= 0.4 && st === 'PLAYING') {
+        if (endPausedAt !== dur) {
+          endPausedAt = dur;
+          log('自動暫停：dur-cur=' + (dur - cur).toFixed(2) + 's', 'e-state');
+          try { player.pauseVideo(); } catch (e2) { }
+        }
+      }
+      if (now - lastSummary >= 5000) {
+        lastSummary = now;
+        log('摘要 cur=' + cur.toFixed(2) + ' dur=' + dur.toFixed(2) + ' 狀態=' + st +
+          ' 累計播放=' + playedSec() + 's ' + vpText());
+      }
+    }
+  }
+  setInterval(beat, 250);
+
+  function tryFsWrap() {
+    var el = $('wrap');
+    var fn = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!fn) { log('容器全螢幕：此瀏覽器沒有 requestFullscreen', 'e-err'); return; }
+    try {
+      var r = (el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen());
+      if (r && r.then) {
+        r.then(function () { log('容器 requestFullscreen 成功'); },
+          function (err) { log('容器 requestFullscreen 被拒：' + err, 'e-err'); });
+      } else {
+        log('容器 requestFullscreen 已呼叫（無 Promise）');
+      }
+    } catch (ex) { log('容器 requestFullscreen 例外：' + ex, 'e-err'); }
+  }
+
+  function fsChange(name) {
+    return function () { log(name + ' ' + fsText()); };
+  }
+  document.addEventListener('fullscreenchange', fsChange('fullscreenchange'));
+  document.addEventListener('webkitfullscreenchange', fsChange('webkitfullscreenchange'));
+  document.addEventListener('visibilitychange', function () {
+    log('visibilitychange visibilityState=' + document.visibilityState);
+  });
+  window.addEventListener('pagehide', function () { log('pagehide'); });
+  window.addEventListener('pageshow', function (e) { log('pageshow persisted=' + e.persisted); });
+  window.addEventListener('resize', function () { log('resize ' + vpText()); });
+  window.addEventListener('orientationchange', function () { log('orientationchange ' + vpText()); });
+
+  function envLog() {
+    var de = document.documentElement;
+    log('UA=' + navigator.userAgent);
+    log('document.fullscreenEnabled=' + document.fullscreenEnabled +
+      ' webkitFullscreenEnabled=' + document.webkitFullscreenEnabled);
+    log('Element.prototype.requestFullscreen=' + (typeof Element.prototype.requestFullscreen) +
+      ' webkitRequestFullscreen=' + (typeof Element.prototype.webkitRequestFullscreen));
+    log('navigator.standalone=' + navigator.standalone + ' maxTouchPoints=' + navigator.maxTouchPoints);
+    log('protocol=' + location.protocol + ' ' + vpText());
+    if (de) { log('screen=' + screen.width + '×' + screen.height); }
+  }
+
+  // 按鈕
+  var btns = document.querySelectorAll('button.combo');
+  for (var i = 0; i < btns.length; i++) {
+    btns[i].addEventListener('click', function () {
+      var n = Number(this.getAttribute('data-combo'));
+      log('按鈕：切換到 ' + COMBO_NAMES[n]);
+      build(n);
+    });
+  }
+  $('bPlay').addEventListener('click', function () {
+    log('按鈕：▶ 播放');
+    if (player) { try { player.playVideo(); } catch (e) { log('playVideo 例外：' + e, 'e-err'); } }
+  });
+  $('bPause').addEventListener('click', function () {
+    log('按鈕：⏸ 暫停');
+    if (player) { try { player.pauseVideo(); } catch (e) { log('pauseVideo 例外：' + e, 'e-err'); } }
+  });
+  $('bRate').addEventListener('click', function () {
+    rateIdx = (rateIdx + 1) % rateList.length;
+    var r = rateList[rateIdx];
+    log('按鈕：倍速 → ' + r);
+    if (player) {
+      try {
+        player.setPlaybackRate(r);
+        $('bRate').textContent = '倍速 ' + r + 'x';
+      } catch (e) { log('setPlaybackRate 例外：' + e, 'e-err'); }
+    }
+  });
+  $('bEnd').addEventListener('click', function () {
+    if (!player) { return; }
+    try {
+      var d = player.getDuration();
+      log('按鈕：跳到結尾前 5 秒（seekTo ' + (d - 5).toFixed(1) + '）');
+      player.seekTo(d - 5, true);
+    } catch (e) { log('seekTo 例外：' + e, 'e-err'); }
+  });
+  $('bAutoEnd').addEventListener('click', function () {
+    autoEnd = !autoEnd;
+    this.setAttribute('aria-pressed', autoEnd ? 'true' : 'false');
+    this.textContent = '結尾前 0.4 秒自行暫停：' + (autoEnd ? '開' : '關');
+    log('按鈕：結尾前 0.4 秒自行暫停 → ' + (autoEnd ? '開' : '關'));
+  });
+  $('bFs').addEventListener('click', tryFsWrap);
+
+  function showCopyFallback(text) {
+    copybox.style.display = 'block';
+    copybox.value = text;
+    copybox.focus();
+    copybox.select();
+    try { copybox.setSelectionRange(0, text.length); } catch (e) { }
+    log('已改成選取文字框，請手動複製', 'e-err');
+  }
+  $('bCopy').addEventListener('click', function () {
+    var text = logEl.innerText || logEl.textContent || '';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        copybox.style.display = 'none';
+        log('已複製紀錄到剪貼簿');
+      }, function () { showCopyFallback(text); });
+    } else {
+      showCopyFallback(text);
+    }
+  });
+  $('bClear').addEventListener('click', function () {
+    logEl.innerHTML = '';
+    copybox.style.display = 'none';
+    T0 = Date.now();
+    playedMs = 0;
+    log('紀錄已清除（時間從此刻重算）');
+  });
+
+  // ID 輸入
+  var idBox = $('idBox');
+  $('idGo').addEventListener('click', function () {
+    var id = parseId($('idInput').value);
+    if (!id) { log('無法從輸入抽出影片 ID', 'e-err'); return; }
+    setVideo(id);
+  });
+
+  // 啟動
+  envLog();
+  var fromUrl = parseId(getParam('v'));
+  if (fromUrl) {
+    setVideo(fromUrl);
+  } else {
+    idBox.style.display = 'flex';
+    log('未帶 ?v=，請貼上影片 ID 或網址');
+  }
+
+  window.onYouTubeIframeAPIReady = function () {
+    ytReady = true;
+    log('onYouTubeIframeAPIReady');
+    if (videoId && !player) { build(combo || 2); }
+  };
+  var s = document.createElement('script');
+  s.src = 'https://www.youtube.com/iframe_api';
+  s.onerror = function () { log('iframe_api 載入失敗', 'e-err'); };
+  document.body.appendChild(s);
+  // 與 API 載入無關的提示
+  setTimeout(function () {
+    if (!(window.YT && window.YT.Player)) { log('YT 仍未就緒（5 秒後）；若在 file:// 通常是此原因', 'e-err'); }
+  }, 5000);
+})();
+</script>
+</body>
+</html>
