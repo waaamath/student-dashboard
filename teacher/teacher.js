@@ -81,6 +81,12 @@
     // 小考提醒：meta/quiz 沒有 enabledAt 時整個不顯示、也不讀 quiz/state。exa＝講解 gid（讀全部章目錄算出，本次開頁快取）。
     let quiz = { enabled: false, exa: null, catalogFailed: false, states: new Map() };
     let historyMore, expandEvents, dropGroup, thumbObserver, thumbNodes = [], thumbCache = new Map(), thumbPopup = null;
+    // 選積木欄：游標（roving focus）停在哪個 gid、鍵盤停留自動跳大圖的計時器、釘住大圖時點目錄要吞掉的那一下。
+    let catalogCursor = null, catalogRows = [], previewTimer = null, previewTicket = 0, swallowClick = false, rendering = false;
+    const AUTO_PREVIEW_KEY = 'teacher.autoPreview';
+    let autoPreview = (() => { try { return win.localStorage?.getItem(AUTO_PREVIEW_KEY) !== '0'; } catch (_) { return true; } })();
+    const later = (fn, ms) => (win.setTimeout || setTimeout)(fn, ms);
+    const cancelLater = id => (win.clearTimeout || clearTimeout)(id);
     const rows = snap => snap.docs.map(d => ({ ...d.data(), id: d.id }));
     const rec = () => records.get(selected);
     const state = r => logic.derive(r.groups, r.events, r.summary);
@@ -112,7 +118,8 @@
     function discard() { return !dirty() || confirm('有尚未儲存的修改，確定放棄並切換？'); }
     function clearEditor() { menuGid = null; editing = null; pendingEdit = null; insertBefore = null; draft = []; }
     function closeThumb() { thumbPopup?.remove?.(); thumbPopup = null; }
-    function showThumb(box, data, pinned = false, gid = null) {
+    // kind（只有選積木欄用）：'hover' 滑鼠停留、'auto' 鍵盤停留自動跳、'pin' 放大鈕釘住。
+    function showThumb(box, data, pinned = false, gid = null, kind = null) {
       if (!data || thumbPopup?.pinned && !pinned) return;
       closeThumb();
       const popup = el('div', { class: 'thumb-popup', role: 'dialog', 'aria-label': '積木預覽', on: {
@@ -120,7 +127,7 @@
         el('img', { src: data.url, alt: '積木題目放大圖', width: data.w, height: data.h }),
         pinned ? button('關閉預覽（Esc）', closeThumb, { disabled: false }) : null);
       // A pinned layer lives outside the app root, so it survives re-renders until Esc or an outside click.
-      popup.pinned = pinned; popup.gid = gid;
+      popup.pinned = pinned; popup.gid = gid; popup.catalog = !!kind; popup.kind = kind; popup.anchor = box;
       const rect = box.getBoundingClientRect?.();
       if (rect && popup.style) {
         // Estimate: 8px padding each side, borders, plus the pinned close button row.
@@ -135,13 +142,28 @@
       if (pinned) popup.classList?.add('is-pinned');
       doc.body?.append(popup); thumbPopup = popup;
     }
-    function thumbnail(item) {
+    // catalog＝選積木欄：縮圖只是整格的一部分（點了＝勾選，由整格處理），不能聚焦、不攔點擊；
+    // 滑鼠停留照舊跳大圖，釘住改用標題旁的放大鈕（box.zoom，沒圖就跟縮圖一起隱藏）。
+    function thumbnail(item, catalog = false) {
       let data = null;
-      const box = el('button', { type: 'button', class: 'thumb-slot', 'aria-label': `預覽 ${label(item)}`, on: {
-        mouseenter: () => showThumb(box, data), mouseleave: () => { if (!thumbPopup?.pinned) closeThumb(); },
-        focus: () => showThumb(box, data), blur: () => { if (!thumbPopup?.pinned) closeThumb(); },
-        click: e => { e?.stopPropagation?.(); if (thumbPopup?.pinned && thumbPopup.gid === item.gid) closeThumb(); else showThumb(box, data, true, item.gid); } } });
+      const box = catalog
+        ? el('span', { class: 'thumb-slot catalog-thumb', 'aria-hidden': 'true', on: {
+          mouseenter: () => showThumb(box, data, false, item.gid, 'hover'),
+          mouseleave: () => { if (!thumbPopup?.pinned) closeThumb(); } } })
+        : el('button', { type: 'button', class: 'thumb-slot', 'aria-label': `預覽 ${label(item)}`, on: {
+          mouseenter: () => showThumb(box, data), mouseleave: () => { if (!thumbPopup?.pinned) closeThumb(); },
+          focus: () => showThumb(box, data), blur: () => { if (!thumbPopup?.pinned) closeThumb(); },
+          click: e => { e?.stopPropagation?.(); if (thumbPopup?.pinned && thumbPopup.gid === item.gid) closeThumb(); else showThumb(box, data, true, item.gid); } } });
+      box.gid = item.gid;
+      const hide = () => { box.hidden = true; if (box.zoom) box.zoom.hidden = true; };
+      // 鍵盤自動跳圖與放大鈕可能比懶載入早：先載入再顯示；載入期間游標已移走（ticket 變了）就不顯示。
+      box.preview = async (kind, ticket) => {
+        await box.loadThumb();
+        if (!data || box.hidden || ticket !== undefined && ticket !== previewTicket) return;
+        showThumb(box, data, kind === 'pin', item.gid, kind);
+      };
       box.loadThumb = async () => {
+        if (box.loaded) return;
         if (!thumbCache.has(item.gid)) {
           const gen = generation;
           thumbCache.set(item.gid, (async () => {
@@ -157,9 +179,10 @@
           })());
         }
         data = await thumbCache.get(item.gid);
-        if (!data) { box.hidden = true; return; }
-        const image = el('img', { src: data.url, alt: '', width: data.w, height: data.h, on: { error: () => { box.hidden = true; } } });
-        box.replaceChildren(image); box.classList?.add('is-loaded');
+        if (box.loaded) return;
+        if (!data) { hide(); return; }
+        const image = el('img', { src: data.url, alt: '', width: data.w, height: data.h, on: { error: () => { data = null; hide(); } } });
+        box.replaceChildren(image); box.classList?.add('is-loaded'); box.loaded = true;
       };
       thumbNodes.push(box); return box;
     }
@@ -171,11 +194,59 @@
       }), { threshold: 0.01 });
       thumbNodes.forEach(n => thumbObserver.observe(n));
     }
+    function stopAutoPreview() { if (previewTimer !== null) cancelLater(previewTimer); previewTimer = null; previewTicket++; }
+    function setAutoPreview(on) {
+      autoPreview = !!on;
+      try { win.localStorage?.setItem(AUTO_PREVIEW_KEY, autoPreview ? '1' : '0'); } catch (_) { /* 記不住就只影響這次開頁 */ }
+      if (!autoPreview) { stopAutoPreview(); if (thumbPopup?.kind === 'auto') closeThumb(); }
+    }
+    // 只捲選積木欄本身（等同 scrollIntoView({block:'nearest'})，但不會連整頁一起捲）；量不到位置時退回 scrollIntoView。
+    function revealRow(row) {
+      const column = doc.getElementById('catalog-column'), r = row.getBoundingClientRect?.(), c = column?.getBoundingClientRect?.();
+      if (!r || !c) { row.scrollIntoView?.({ block: 'nearest' }); return; }
+      if (r.top < c.top + column.clientTop) column.scrollTop -= c.top + column.clientTop - r.top;
+      else if (r.bottom > c.top + column.clientTop + column.clientHeight) column.scrollTop += r.bottom - (c.top + column.clientTop + column.clientHeight);
+    }
+    // 把游標移到 gid 那列（只改 tabindex 與外框，不重畫）。key＝鍵盤移動：聚焦、捲到看得見、關掉舊大圖、停 180ms 再自動跳圖。
+    function setCursor(gid, key = false) {
+      catalogCursor = gid;
+      let row = null;
+      catalogRows.forEach(r => { const on = r.gid === gid; if (on) row = r; r.setAttribute?.('tabindex', on ? '0' : '-1'); r.classList?.toggle('is-active', on); });
+      if (!key || !row) return;
+      row.focus?.({ preventScroll: true }); revealRow(row);
+      stopAutoPreview(); closeThumb();
+      if (!autoPreview) return;
+      const ticket = previewTicket;
+      previewTimer = later(() => {
+        previewTimer = null;
+        if (ticket !== previewTicket || catalogCursor !== gid) return;
+        catalogRows.find(r => r.gid === gid)?.thumb?.preview('auto', ticket);
+      }, 180);
+    }
+    // 整格點擊：點到按鈕、連結、輸入框（含勾選框本身）不另外動作；拖選文字時不勾；停用時不勾（沿用勾選框的 disabled）。
+    function catalogClick(e, row, box) {
+      const target = e?.target;
+      if (target?.closest?.('button, a, select, textarea')) { setCursor(row.gid); return; }
+      setCursor(row.gid); row.focus?.({ preventScroll: true });
+      if (target?.closest?.('input')) return;
+      if (String(win.getSelection?.() ?? '')) return;
+      if (!box.disabled) box.click();
+    }
+    function catalogKey(e, row, box) {
+      if (e.target !== row || e.altKey || e.ctrlKey || e.metaKey) return;
+      const i = catalogRows.indexOf(row), last = catalogRows.length - 1;
+      const next = { ArrowDown: Math.min(i + 1, last), ArrowUp: Math.max(i - 1, 0), Home: 0, End: last }[e.key];
+      if (next !== undefined) { e.preventDefault?.(); if (catalogRows[next] !== row) setCursor(catalogRows[next].gid, true); return; }
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault?.();
+      if (e.repeat || box.disabled) return;
+      box.click();
+    }
     function stopDetails() { detailTicket++; detailStops.forEach(f => f()); detailStops = []; detailRefresh = null; }
     function stopListeners() { watchSerial++; unsubs.forEach(f => f()); unsubs = []; stopDetails(); }
     function reset() {
       quiz = { enabled: false, exa: null, catalogFailed: false, states: new Map() };
-      thumbObserver?.disconnect(); closeThumb();
+      thumbObserver?.disconnect(); closeThumb(); stopAutoPreview(); catalogCursor = null; catalogRows = []; swallowClick = false;
       thumbCache.forEach(p => p.then(d => { if (d?.url) win.URL.revokeObjectURL(d.url); })); thumbCache.clear(); thumbNodes = [];
       clearEditor(); historyMore = null; expandEvents = null; dropGroup = null; showRecalled = false;
       generation++; stopListeners(); token = null; roster = []; selected = null; records = new Map();
@@ -401,6 +472,7 @@
       if (busy || pendingAssign || pendingEdit || batch || [...resolves.values()].some(o => !o.finished)) return;
       if (sid === selected) return;
       if (!discard()) return;
+      stopAutoPreview(); if (thumbPopup?.kind === 'auto') closeThumb();
       selected = sid; clearEditor(); message = ''; checked.clear(); unlocked.clear(); watchDetails(sid); render();
     }
     function toggle(item, checked) {
@@ -1160,7 +1232,12 @@
         if (!sections.has(i.section)) sections.set(i.section, []);
         sections.get(i.section).push({ ...i, book: catalog.book, chapter: catalog.chapter });
       });
-      return el('aside', { class: 'column catalog', id: 'catalog-column' }, el('div', { class: 'column-title' }, el('h2', { text: '選積木' })),
+      // 游標：沿用上次的 gid；換章後不在清單裡就停在第一列（不改 catalogCursor，換回來還在原位）。
+      const listed = [...sections.values()].flat(), cursorGid = listed.some(i => i.gid === catalogCursor) ? catalogCursor : listed[0]?.gid;
+      catalogRows = [];
+      return el('aside', { class: 'column catalog', id: 'catalog-column' }, el('div', { class: 'column-title' }, el('h2', { text: '選積木' }),
+        el('label', { class: 'auto-preview', title: '用 ↑↓ 移動時，停一下就自動顯示那格的大圖；關掉後要看請按 🔍' },
+          el('input', { id: 'auto-preview', type: 'checkbox', 'aria-label': '上下鍵自動跳大圖', checked: autoPreview, on: { change: e => setAutoPreview(e.target.checked) } }), '上下鍵自動跳大圖')),
         el('div', { class: 'catalog-selects' }, bookSelect, chapterSelect),
         button('接續上一組', continueLast, { disabled: busy || !selected || multiple() || !!pendingAssign || !!batch }),
         !catalog ? el('p', { class: 'muted', text: chapters.length ? '正在讀取目錄…' : '目前沒有目錄。' }) : null,
@@ -1171,13 +1248,29 @@
           const marks = r && !multiple() ? marksFor(r, i.gid) : {};
           const reported = editing && editProgress().some(p => p.gid === i.gid && p.done);
           const locked = reported || !editing && marks.understood && !unlocked.has(i.gid);
-          return el('div', { class: 'catalog-item' }, el('input', { id: 'pick-' + i.gid, 'aria-label': i.label, type: 'checkbox', checked: draft.some(x => x.gid === i.gid),
-            disabled: !selected || busy || !!pendingAssign || !!pendingEdit || !!batch || locked, on: { change: e => toggle(i, e.target.checked) } }),
-          el('span', { class: 'catalog-content' }, thumbnail(i), el('strong', { text: i.label }), el('small', { text: typeof i.duration_s === 'number' ? duration(i.duration_s) : '長度未提供' })),
+          const picked = draft.some(x => x.gid === i.gid), disabled = !selected || busy || !!pendingAssign || !!pendingEdit || !!batch || locked;
+          const box = el('input', { id: 'pick-' + i.gid, 'aria-label': i.label, type: 'checkbox', checked: picked, tabindex: '-1',
+            disabled, on: { change: e => toggle(i, e.target.checked) } });
+          const thumb = thumbnail(i, true);
+          // 放大鈕：按了才釘住大圖，再按或 Esc 關。沒圖時跟縮圖一起隱藏（thumbnail 的 hide）。
+          const zoom = el('button', { type: 'button', class: 'thumb-zoom', 'aria-label': `放大題圖：${i.label}`, title: '放大題圖（再按一次或 Esc 關閉）', text: '🔍', on: {
+            click: () => { setCursor(i.gid); stopAutoPreview(); if (thumbPopup?.pinned && thumbPopup.gid === i.gid) closeThumb(); else thumb.preview('pin'); } } });
+          thumb.zoom = zoom;
+          const active = i.gid === cursorGid;
+          const row = el('div', { class: ['catalog-item', picked && 'is-checked', locked && 'is-locked', disabled && 'is-disabled', active && 'is-active'].filter(Boolean).join(' '),
+            id: 'catalog-item-' + i.gid, tabindex: active ? '0' : '-1', 'data-gid': i.gid, on: {
+              click: e => catalogClick(e, row, box), keydown: e => catalogKey(e, row, box),
+              // 焦點離開選積木欄（Tab 走、點別欄）就收起鍵盤自動跳出的大圖；重畫造成的失焦不算。
+              blur: e => { if (rendering || e.relatedTarget?.closest?.('#catalog-column')) return; stopAutoPreview(); if (thumbPopup?.kind === 'auto') closeThumb(); } } },
+          box,
+          el('span', { class: 'catalog-content' }, thumb, el('span', { class: 'catalog-title' }, el('strong', { text: i.label }), zoom),
+            el('small', { text: typeof i.duration_s === 'number' ? duration(i.duration_s) : '長度未提供' })),
           el('span', { class: 'marks' }, marks.understood ? el('small', { class: 'badge ok', text: '已懂' }) : null,
-            locked && !reported ? button('解除', () => { unlocked.add(i.gid); render(); }, { disabled: busy || !!pendingAssign || !!batch, 'aria-label': `解除 ${i.label} 鎖定` }) : null,
+            locked && !reported ? button('解除', () => { setCursor(i.gid); unlocked.add(i.gid); render(); }, { disabled: busy || !!pendingAssign || !!batch, 'aria-label': `解除 ${i.label} 鎖定` }) : null,
             marks.pending ? el('small', { class: 'badge ask', text: '待問' }) : null, marks.assigned ? el('small', { class: 'badge', text: '已指派' }) : null,
             i.has_variant === true ? el('small', { class: 'badge variant', text: '有類題', title: '選題工具可以出這題講解的類題' }) : null));
+          row.gid = i.gid; row.thumb = thumb; catalogRows.push(row);
+          return row;
         }))));
     }
     function dialog() {
@@ -1199,8 +1292,27 @@
     function render() {
       // 拖移或組字中重畫會中斷操作，結束後再補畫。
       if (dragFrom !== null || composing) { renderQueued = true; return; }
-      if (!thumbPopup?.pinned) closeThumb();
+      // 選積木欄的大圖（滑鼠停留、鍵盤自動跳）勾選後重畫不關，畫完再看那格還在不在；其他未釘住的照舊關掉。
+      if (!thumbPopup?.pinned && !thumbPopup?.catalog) closeThumb();
+      // 滑鼠停留的圖：重畫前舊縮圖還被滑鼠指著才保留（新節點的 :hover 要等下一次滑鼠移動才更新）。
+      const hovered = thumbPopup?.kind === 'hover' && !!thumbPopup.anchor?.matches?.(':hover');
       thumbObserver?.disconnect(); thumbNodes = [];
+      rendering = true;
+      try { paint(); } finally { rendering = false; }
+      if (thumbPopup?.catalog && !thumbPopup.pinned) {
+        const popup = thumbPopup, row = catalogRows.find(r => r.gid === popup.gid);
+        if (!row || popup.kind === 'hover' && !hovered) closeThumb();
+        else if (popup.kind === 'hover') {
+          // 新縮圖沒收過 mouseenter，也就收不到 mouseleave：下一次滑鼠移動時確認還指著，不然就關。
+          popup.anchor = row.thumb;
+          const check = () => { doc.removeEventListener?.('mousemove', check); if (thumbPopup === popup && !row.thumb.matches?.(':hover')) closeThumb(); };
+          doc.addEventListener?.('mousemove', check);
+        }
+      }
+      observeThumbs();
+      if (!token) renderSignIn();
+    }
+    function paint() {
       const focus = doc.activeElement?.id;
       const selection = (focus === 'template-name' || focus === 'student-search') ? [doc.activeElement.selectionStart, doc.activeElement.selectionEnd] : null;
       const scrolls = ['students-column', 'selected-column', 'catalog-column'].map(id => [id, doc.getElementById(id)?.scrollTop || 0]);
@@ -1219,8 +1331,6 @@
         const target = doc.getElementById(focus); target?.focus({ preventScroll: true });
         if (selection) target?.setSelectionRange?.(...selection);
       }
-      observeThumbs();
-      if (!token) renderSignIn();
     }
     function renderSignIn() {
       const box = doc.getElementById('google-signin');
@@ -1250,8 +1360,23 @@
     }
     function init() {
       // Preview mode needs the same Esc / outside-click handling for pinned thumbnails.
-      doc.addEventListener?.('keydown', e => { if (e.key === 'Escape') { closeThumb(); closeMenu(); } });
-      doc.addEventListener?.('pointerdown', e => { if (!e.target?.closest?.('.reorder')) closeMenu(); if (thumbPopup && !thumbPopup.contains?.(e.target) && !e.target?.closest?.('.thumb-slot')) closeThumb(); });
+      doc.addEventListener?.('keydown', e => { swallowClick = false; if (e.key === 'Escape') { stopAutoPreview(); closeThumb(); closeMenu(); } });
+      doc.addEventListener?.('pointerdown', e => {
+        const t = e.target;
+        swallowClick = false;
+        if (!t?.closest?.('.reorder')) closeMenu();
+        // 草稿、回報區的縮圖按鈕與目錄放大鈕自己切換釘住；點在大圖本身不關。
+        if (!thumbPopup || thumbPopup.contains?.(t) || t?.closest?.('button.thumb-slot, .thumb-zoom')) return;
+        if (thumbPopup.pinned) {
+          // 釘住時點選積木欄的格子：這一下只關大圖，接著的 click 在捕獲階段吞掉，不會誤勾。
+          swallowClick = !!t?.closest?.('.catalog-item');
+          closeThumb();
+        } else if (!t?.closest?.('.thumb-slot')) closeThumb();
+      });
+      doc.addEventListener?.('click', e => {
+        if (!swallowClick) return;
+        swallowClick = false; e.stopPropagation?.(); e.preventDefault?.();
+      }, true);
       if (options.preview) { preview(options.preview); return; }
       render(); win.addEventListener('load', renderSignIn, { once: true });
       win.addEventListener('pagehide', () => { reset(); if (sdk) sdk.signOut(sdk.auth).catch(() => {}); });

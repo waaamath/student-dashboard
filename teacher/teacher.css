@@ -127,3 +127,20 @@ select { width: 100%; background: #f8faf8; border: 1px solid #d7e2d9; padding: 9
 .quiz-panel.is-due { background: #fff4e5; }
 .quiz-panel button { font-size: 12px; padding: 5px 9px; }
 .quiz-line { color: #4d6358; } .quiz-line.is-due { color: #b34138; font-weight: 650; }
+/* 選積木欄：整格可點、鍵盤游標、縮圖 40px、標題旁放大鈕（2026-12-08） */
+.catalog .column-title { flex-wrap: wrap; }
+.auto-preview { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #4d6358; cursor: pointer; user-select: none; }
+.auto-preview input { width: 15px; height: 15px; margin: 0; accent-color: #246b58; }
+.catalog-item { padding: 10px 6px; border-radius: 6px; }
+.catalog-item:hover { background: #f4f8f5; }
+.catalog-item.is-checked { background: #e3f1e8; }
+.catalog-item.is-checked:hover { background: #d9ece0; }
+.catalog-item:focus { outline: none; }
+.catalog-item.is-active { outline: 2px solid #246b58; outline-offset: -2px; }
+.catalog-item.is-disabled { cursor: not-allowed; }
+.catalog-item.is-locked .catalog-content > .thumb-slot, .catalog-item.is-locked .catalog-title strong, .catalog-item.is-locked .catalog-content > small { opacity: .55; }
+.catalog-item .thumb-slot { height: 40px; margin-bottom: 4px; cursor: inherit; }
+.catalog-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.thumb-zoom { flex-shrink: 0; width: 26px; height: 24px; padding: 0; border-radius: 4px; border-color: #b9c9be; font-size: 13px; line-height: 1; cursor: zoom-in; }
+.thumb-zoom[hidden] { display: none; }
+.thumb-zoom:hover:not(:disabled), .thumb-zoom:focus-visible { background: #e7f1ea; }
