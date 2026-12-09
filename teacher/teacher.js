@@ -80,6 +80,10 @@
     let editing = null, pendingEdit = null, insertBefore = null, showRecalled = false;
     // 小考提醒：meta/quiz 沒有 enabledAt 時整個不顯示、也不讀 quiz/state。exa＝講解 gid（讀全部章目錄算出，本次開頁快取）。
     let quiz = { enabled: false, exa: null, catalogFailed: false, states: new Map() };
+    // 影片類題自動出卷（階段 2）：auto.modes＝每位學生 settings/autoVariant 的 mode（沒有文件＝manual）；
+    // auto.jobs＝collection group 讀到的全部工作（sid → 清單）；auto.beat＝meta/autoWorker；skip＝這次指派取消勾選。
+    // 規則還沒部署或讀不到時 unavailable＝true：只是不顯示這些功能，不擋影片指派。
+    let auto = { modes: new Map(), jobs: new Map(), jobsLoaded: false, beat: null, beatLoaded: false, unavailable: false, skip: false, answers: new Map() };
     let historyMore, expandEvents, dropGroup, thumbObserver, thumbNodes = [], thumbCache = new Map(), thumbPopup = null;
     // 選積木欄：游標（roving focus）停在哪個 gid、鍵盤停留自動跳大圖的計時器、釘住大圖時點目錄要吞掉的那一下。
     let catalogCursor = null, catalogRows = [], previewTimer = null, previewTicket = 0, swallowClick = false, rendering = false;
@@ -247,6 +251,7 @@
     function stopListeners() { watchSerial++; unsubs.forEach(f => f()); unsubs = []; stopDetails(); }
     function reset() {
       quiz = { enabled: false, exa: null, catalogFailed: false, states: new Map() };
+      auto = { modes: new Map(), jobs: new Map(), jobsLoaded: false, beat: null, beatLoaded: false, unavailable: false, skip: false, answers: new Map() };
       thumbObserver?.disconnect(); closeThumb(); stopAutoPreview(); catalogCursor = null; catalogRows = []; swallowClick = false;
       thumbCache.forEach(p => p.then(d => { if (d?.url) win.URL.revokeObjectURL(d.url); })); thumbCache.clear(); thumbNodes = [];
       clearEditor(); historyMore = null; expandEvents = null; dropGroup = null; showRecalled = false;
@@ -344,7 +349,32 @@
         };
         listen('summary', studentRef(st.videoId), s => { r.summaryExists = s.exists(); r.summary = r.summaryExists ? s.data() : {}; if (selected === st.videoId) detailRefresh?.(); });
       });
+      watchAuto(valid);
       if (selected && !multiple()) watchDetails(selected);
+    }
+    // 自動出卷：設定（每人一份）、全部工作（collection group，不加篩選＝不需要另建索引）、心跳。
+    // 讀不到（規則未部署、網路）只關掉自動出卷的畫面，不讓整頁失敗。
+    function watchAuto(valid) {
+      const off = () => { if (valid()) { auto.unavailable = true; render(); } };
+      roster.forEach(st => unsubs.push(sdk.onSnapshot(sdk.doc(collectionRef(st.videoId, 'settings'), 'autoVariant'), snap => {
+        if (!valid()) return;
+        auto.modes.set(st.videoId, snap.exists() && snap.data().mode === 'auto' ? 'auto' : 'manual'); render();
+      }, off)));
+      if (sdk.collectionGroup) unsubs.push(sdk.onSnapshot(sdk.collectionGroup(sdk.db, 'autoJobs'), snap => {
+        if (!valid()) return;
+        const jobs = new Map();
+        snap.docs.forEach(d => {
+          const parts = String(d.ref?.path || '').split('/');
+          if (parts.length !== 4 || parts[0] !== 'students' || parts[2] !== 'autoJobs') return;
+          if (!jobs.has(parts[1])) jobs.set(parts[1], []);
+          jobs.get(parts[1]).push({ ...d.data(), id: d.id, sid: parts[1] });
+        });
+        auto.jobs = jobs; auto.jobsLoaded = true; render();
+      }, off));
+      unsubs.push(sdk.onSnapshot(sdk.doc(sdk.db, 'meta', 'autoWorker'), snap => {
+        if (!valid()) return;
+        auto.beat = snap.exists() ? snap.data() : null; auto.beatLoaded = true; render();
+      }, off));
     }
     function watchDetails(sid) {
       stopDetails();
@@ -474,7 +504,7 @@
       if (sid === selected) return;
       if (!discard()) return;
       stopAutoPreview(); if (thumbPopup?.kind === 'auto') closeThumb();
-      selected = sid; clearEditor(); message = ''; checked.clear(); unlocked.clear(); watchDetails(sid); render();
+      selected = sid; clearEditor(); message = ''; checked.clear(); unlocked.clear(); auto.skip = false; watchDetails(sid); render();
     }
     function toggle(item, checked) {
       if (!selected || busy || pendingAssign || pendingEdit || batch) return;
@@ -589,7 +619,7 @@
       if (!pendingAssign) pendingAssign = { sid: selected, items: draft.map(i => ({ ...i })),
         unlockedGids: [...unlocked],
         mode: mode || 'append', currentId: modal?.currentId || logic.summaryStatus(rec().summary).current?.id || null,
-        ref: sdk.doc(collectionRef(selected, 'groups')) };
+        ref: sdk.doc(collectionRef(selected, 'groups')), auto: wantsAuto(selected) };
       const op = pendingAssign, gen = generation;
       modal = null;
       busy = true; error = ''; render();
@@ -597,7 +627,8 @@
         if (win.navigator.onLine === false) throw new Error('offline');
         const result = await writeAssignment(op, gen);
         if (gen !== generation) return;
-        pendingAssign = null; draft = []; unlocked.clear(); message = `已指派新的一組，共 ${result.items.length} 個積木。`;
+        pendingAssign = null; draft = []; unlocked.clear(); auto.skip = false;
+        message = `已指派新的一組，共 ${result.items.length} 個積木。${op.autoQueued ? '幾分鐘內會自動出類題並存成 Classroom 草稿。' : ''}`;
       } catch (e) {
         if (gen !== generation) return;
         if (e.missingItem) {
@@ -643,6 +674,12 @@
             }
             return storedItem(i, youtubeId);
           });
+          // 自動出卷：畫面上是「自動」且這次沒取消勾選，還要在交易裡再確認設定仍是自動，才同時排一筆工作。
+          op.autoQueued = false;
+          if (op.auto) {
+            const setting = await tx.get(sdk.doc(collectionRef(op.sid, 'settings'), 'autoVariant'));
+            op.autoQueued = setting.exists() && setting.data().mode === 'auto';
+          }
           live(gen);
           const group = { seq: logic.assignmentSeq(summary, op.mode), status: 'assigned', items,
             gids: items.map(i => i.gid), createdAt: sdk.serverTimestamp() };
@@ -652,7 +689,11 @@
               doneCount: Math.max(0, summary.doneCount - current.doneGids.length) };
           }
           tx.set(studentRef(op.sid), logic.assignedSummary(summary, { ...group, id: op.ref.id }));
-          tx.set(op.ref, group); return group;
+          tx.set(op.ref, group);
+          // 工作 ID＝任務組 ID（一組只有一筆）；狀態、認領等之後由 MSI 常駐程式寫。
+          if (op.autoQueued) tx.set(sdk.doc(collectionRef(op.sid, 'autoJobs'), op.ref.id),
+            { version: 1, state: 'queued', gids: group.gids, createdAt: sdk.serverTimestamp() });
+          return group;
         });
     }
     async function prepareBatch() {
@@ -664,7 +705,7 @@
           live(gen); if (snap.exists() && snap.data().version !== 5) throw new Error('summary not ready');
           return { sid, name: records.get(sid).name, understoodGids: snap.exists() ? snap.data().understoodGids : [] };
         }));
-        batch = logic.batchPlan(targets, draft).map(s => ({ ...s, mode: 'append', batch: true,
+        batch = logic.batchPlan(targets, draft).map(s => ({ ...s, mode: 'append', batch: true, auto: wantsAuto(s.sid),
           understoodKey: JSON.stringify(s.understoodGids), ref: sdk.doc(collectionRef(s.sid, 'groups')), result: s.items.length ? 'pending' : 'skipped' }));
         modal = { type: 'batch' };
       } catch (_) { if (gen === generation) fail(prepareBatch); }
@@ -682,7 +723,9 @@
       if (gen !== generation) return;
       busy = false;
       message = batch.map(o => `${o.name}：${o.result === 'success' ? '成功' : o.result === 'skipped' ? '沒有剩餘積木，未建組' : '失敗'}`).join('；');
-      if (batch.every(o => o.result !== 'failed')) { draft = []; batch = null; }
+      const queued = batch.filter(o => o.result === 'success' && o.autoQueued).length;
+      if (queued) message += `。${queued} 位會自動出類題並存成 Classroom 草稿`;
+      if (batch.every(o => o.result !== 'failed')) { draft = []; batch = null; auto.skip = false; }
       render();
     }
     async function resolve(ask) {
@@ -1016,6 +1059,8 @@
       const n = el('button', { type: 'button', class: 'student-card', disabled: busy || !!pendingAssign,
         'aria-pressed': String(selected === r.videoId), on: { click: () => { rosterTouched = true; select(r.videoId); } } },
       el('div', { class: 'student-heading' }, el('strong', { text: r.name }), el('small', { text: r.className })),
+      autoMode(r.videoId) === 'auto' ? el('span', { class: 'auto-badge', text: '自動出類題' }) : null,
+      needsTeacher(r.videoId) ? el('span', { class: 'badge ask', text: `自動出卷要處理 ${needsTeacher(r.videoId)}` }) : null,
       el('span', { class: d.waiting || r.summaryExists === false ? 'waiting' : 'muted', text: !r.loaded.has('summary') ? '讀取中…' : r.summaryExists === false ? '尚未指派' : !d.known ? '進度待同步' : d.waiting ? '等待指派' : `進行到第 ${d.position} 個（共 ${d.current.gids.length} 個）` }),
       d.askCount ? el('span', { class: 'badge ask', text: `待問 ${d.askCount}` }) : null,
       d.watchingGid ? el('small', { class: 'watching', text: `正在看・${r.summary.watchingLabel || '積木 ' + d.watchingGid}` }) : null,
@@ -1138,6 +1183,126 @@
         q.ready ? button('安排小考', () => quizAction('quiz'), { title: '歸零重新累積；不會自動出卷，出卷仍在選題工具' }) : null,
         q.ready && q.remind ? button('暫不考', () => quizAction('snooze'), { title: `再多看 ${QUIZ_SNOOZE_MORE} 題才再提醒` }) : null);
     }
+    // ── 影片類題自動出卷（階段 2；規格：討論/影片指派全自動類題列印_規劃書.md §3.1、§3.7）────────────
+    const AUTO_STATE = { queued: '排隊中', claimed: '出卷中', pdf_done: '出卷中（卷子已出，正在存草稿）', draft_done: '已存草稿',
+      failed: '失敗', need_chapter: '等章名確認', cancelled: '已取消（任務組已收回）' };
+    const AUTO_STEP = { map: '學生對照', pick: '抽類題', backup: '備份檢查', pdf: '出卷', record: '寫出卷紀錄', pending: '放進待發',
+      draft: '存 Classroom 草稿', chapter: '章名確認', internal: '出卷電腦' };
+    const AUTO_WAITING = ['queued', 'claimed', 'pdf_done'];
+    const AUTO_STALE_MS = 15 * 60 * 1000;
+    const CHAPTER_BAD = /[\\/:*?"<>|]/;
+    const autoMode = sid => auto.unavailable ? null : auto.modes.get(sid) || null;
+    const wantsAuto = sid => !auto.unavailable && autoMode(sid) === 'auto' && !auto.skip;
+    const jobsOf = sid => [...(auto.jobs.get(sid) || [])].sort((a, b) => logic.millis(b.createdAt) - logic.millis(a.createdAt));
+    const needsTeacher = sid => jobsOf(sid).filter(j => j.state === 'failed' || j.state === 'need_chapter').length;
+    // 有工作在等、但每台出卷電腦超過 15 分鐘沒有心跳（或從來沒有）→ 紅字。資料還沒讀到就不判斷。
+    function workerAlert() {
+      if (auto.unavailable || !auto.jobsLoaded || !auto.beatLoaded) return null;
+      const waiting = [...auto.jobs.values()].flat().filter(j => AUTO_WAITING.includes(j.state)).length;
+      if (!waiting) return null;
+      const now = (options.now || Date.now)();
+      const machines = Object.values(auto.beat?.machines || {});
+      if (machines.some(m => now - logic.millis(m?.at) < AUTO_STALE_MS)) return null;
+      return el('p', { class: 'auto-alert', role: 'alert', text: `出卷電腦沒有在跑：有 ${waiting} 份自動出卷在等，但出卷電腦超過 15 分鐘沒有回報。請打開 MSI（登入後背景程式會自己啟動）。` });
+    }
+    async function setAutoMode(sid, mode) {
+      if (busy || previewMode || autoMode(sid) === mode) return;
+      const gen = generation; busy = true; error = ''; render();
+      try {
+        if (win.navigator.onLine === false) throw new Error('offline');
+        await sdk.runTransaction(sdk.db, async tx => {
+          live(gen); tx.set(sdk.doc(collectionRef(sid, 'settings'), 'autoVariant'), { mode, updatedAt: sdk.serverTimestamp() });
+        });
+        if (gen !== generation) return;
+        auto.modes.set(sid, mode); auto.skip = false;
+        message = mode === 'auto' ? '已改成自動：之後指派會自動出類題、存 Classroom 草稿。' : '已改成手動：之後指派不會自動出卷。';
+      } catch (_) { if (gen === generation) fail(() => setAutoMode(sid, mode)); }
+      finally { if (gen === generation) { busy = false; render(); } }
+    }
+    // 老師只能做三件事（規則也只放行這三種）：重試、標記完成、回答章名。都在交易裡先確認目前狀態。
+    async function jobAction(job, kind, name) {
+      if (busy || previewMode) return;
+      if (kind === 'done' && !confirm('只有在 Classroom 已經看得到這份草稿時才標記完成（例如存草稿時中斷、重跑卡在「已經有同名作業」）。確定標記？')) return;
+      let answer;
+      if (kind === 'chapter') {
+        answer = String(name ?? '').trim();
+        if (!answer || answer.length > 30 || CHAPTER_BAD.test(answer)) { message = '章名要 1～30 字，不能有 \\ / : * ? " < > | 這些字元。'; render(); return; }
+      }
+      const gen = generation, ref = sdk.doc(collectionRef(job.sid, 'autoJobs'), job.id);
+      busy = true; error = ''; render();
+      try {
+        if (win.navigator.onLine === false) throw new Error('offline');
+        const result = await sdk.runTransaction(sdk.db, async tx => {
+          live(gen);
+          const snap = await tx.get(ref);
+          if (!snap.exists()) return 'gone';
+          const d = snap.data();
+          if (kind === 'chapter') {
+            if (d.state !== 'need_chapter' || !d.chapter) return 'changed';
+            tx.update(ref, { state: 'queued', retryAt: sdk.serverTimestamp(), chapterAnswer: { book: d.chapter.book, chapter: d.chapter.chapter, name: answer } });
+          } else {
+            if (d.state !== 'failed') return 'changed';
+            tx.update(ref, kind === 'retry' ? { state: 'queued', retryAt: sdk.serverTimestamp() } : { state: 'draft_done', markedDoneAt: sdk.serverTimestamp() });
+          }
+          return 'ok';
+        });
+        if (gen !== generation) return;
+        if (result === 'ok') auto.answers.delete(job.sid + '/' + job.id);
+        message = result !== 'ok' ? '這份工作的狀態已經變了，請看最新狀態。'
+          : kind === 'retry' ? '已改回排隊，出卷電腦下一輪會從失敗那步接著做。'
+            : kind === 'done' ? '已標記為完成（已存草稿）。' : `已送出章名「${answer}」，出卷電腦下一輪會記進章名表並繼續出卷。`;
+      } catch (_) { if (gen === generation) fail(() => jobAction(job, kind, name)); }
+      finally { if (gen === generation) { busy = false; render(); } }
+    }
+    function jobRow(job, r) {
+      const g = r?.groups?.find(x => x.id === job.id);
+      const title = g?.items?.length ? groupName(g) : '任務組';
+      const err = job.error || {};
+      const key = job.sid + '/' + job.id, ch = job.chapter || {};
+      const blocked = busy || previewMode;
+      const input = job.state === 'need_chapter' ? el('input', { id: 'chapter-' + job.id, type: 'text', maxlength: 30, 'aria-label': `第 ${ch.chapter} 章的章名`,
+        value: auto.answers.has(key) ? auto.answers.get(key) : ch.suggested || '', on: { input: e => auto.answers.set(key, e.target.value) } }) : null;
+      return el('li', { class: 'auto-job is-' + job.state, 'data-job': job.id },
+        el('div', null, el('strong', { text: AUTO_STATE[job.state] || job.state }), el('small', { text: `${title}${job.paperStem ? '・' + job.paperStem : ''}` }),
+          job.markedDoneAt ? el('small', { class: 'muted', text: '（老師手動標記完成）' }) : null),
+        job.state === 'failed' ? el('p', { class: 'auto-error', text: `卡在「${AUTO_STEP[err.step] || err.step || '不明的步驟'}」：${err.message || err.code || '原因不明'}` }) : null,
+        job.state === 'failed' ? el('div', { class: 'auto-actions' },
+          button('重試', () => jobAction(job, 'retry'), { disabled: blocked, title: '改回排隊，出卷電腦從失敗那步接著做（不會重出已出好的卷）' }),
+          button('標記完成', () => jobAction(job, 'done'), { disabled: blocked, title: 'Classroom 上已經有這份草稿時用' })) : null,
+        job.state === 'need_chapter' ? el('div', { class: 'auto-chapter' },
+          el('label', { for: 'chapter-' + job.id, text: `${logic.bookLabel(ch.book)} 第 ${ch.chapter} 章要用「${ch.suggested || '（沒有建議名稱）'}」嗎？` }), input,
+          button('確認章名', () => jobAction(job, 'chapter', auto.answers.has(key) ? auto.answers.get(key) : ch.suggested || ''), { disabled: blocked }),
+          (ch.candidates || []).length > 1 ? el('small', { class: 'muted', text: `候選：${ch.candidates.join('、')}` }) : null) : null);
+    }
+    // 中欄學生名字下：自動／手動切換＋這位學生最近的自動出卷工作。
+    function autoPanel(r) {
+      if (auto.unavailable) return el('p', { class: 'auto-panel muted', text: '自動出類題的設定暫時讀不到（影片指派照常可用）。' });
+      const mode = autoMode(r.videoId);
+      if (!mode) return el('p', { class: 'auto-panel muted', text: '自動出類題設定讀取中…' });
+      const on = mode === 'auto';
+      const jobs = jobsOf(r.videoId), open = jobs.filter(j => j.state !== 'draft_done' && j.state !== 'cancelled');
+      const shown = [...open, ...jobs.filter(j => !open.includes(j)).slice(0, Math.max(0, 3 - open.length))];
+      return el('div', { class: 'auto-panel' },
+        el('b', { text: '類題出卷' }),
+        el('span', { class: 'seg', role: 'group', 'aria-label': '類題出卷方式' },
+          button('自動', () => setAutoMode(r.videoId, 'auto'), { 'aria-pressed': String(on), disabled: busy || previewMode }),
+          button('手動', () => setAutoMode(r.videoId, 'manual'), { 'aria-pressed': String(!on), disabled: busy || previewMode })),
+        el('small', { text: on ? '自動：每次指派後自動出類題（每個講解 3 題）→ 存 Classroom 草稿。列印之後再加。' : '手動：照舊，自己用選題工具出類題。' }),
+        shown.length ? el('ul', { class: 'auto-jobs', 'aria-label': '自動出卷狀態' }, shown.map(j => jobRow(j, r))) : null);
+    }
+    // 指派鈕上方：這次會不會自動出卷，可以單次取消（只影響這一次）。
+    function autoHint(r) {
+      if (auto.unavailable || editing || !r) return null;
+      const sids = multiple() ? [...checked] : [r.videoId];
+      if (sids.some(s => !autoMode(s))) return null;
+      const autos = sids.filter(s => autoMode(s) === 'auto');
+      if (!autos.length) return el('p', { class: 'auto-hint off', text: multiple() ? '勾選的學生都是手動出類題：指派後不會自動出卷。' : '這位學生是手動出類題：指派後不會自動出卷。' });
+      return el('p', { class: 'auto-hint' + (auto.skip ? ' off' : '') }, el('label', null,
+        el('input', { id: 'auto-once', type: 'checkbox', checked: !auto.skip, disabled: busy || !!pendingAssign || !!batch,
+          on: { change: e => { auto.skip = !e.target.checked; render(); } } }),
+        el('span', { text: multiple() ? `指派後自動出類題（勾選的 ${sids.length} 位中有 ${autos.length} 位是自動；取消勾選就只指派、不出卷）`
+          : '指派後自動出類題（這組取消勾選就只指派、不出卷）' })));
+    }
     function middle() {
       const r = rec();
       if (!r) return el('section', { class: 'column selected', id: 'selected-column' }, el('h2', { text: '選一位學生開始' }), el('p', { class: 'muted', text: '查看回報，再從右側挑選下一組積木。' }));
@@ -1152,6 +1317,7 @@
         editing ? el('div', { class: 'editing-banner', role: 'status' }, el('strong', { text: `正在編輯：${groupName(editing.group)}` }), button('結束編輯', endEdit, { disabled: busy || !!pendingEdit })) : null,
         el('div', { class: 'column-title' }, el('h2', { text: multiple() ? '多人指派' : r.name }), el('small', { text: multiple() ? `${checked.size} 位學生` : r.className })),
         !multiple() ? quizPanel(r) : null,
+        !multiple() ? autoPanel(r) : null,
         !multiple() ? [el('h2', { text: '任務組清單' }),
           button(showRecalled ? '隱藏已收回' : '顯示已收回', () => { showRecalled = !showRecalled; render(); }, { 'aria-pressed': showRecalled }),
           listed.map(g => groupRow(g, d, currentId)),
@@ -1191,6 +1357,7 @@
                   button('移除', pick(() => toggle(i, false)), { role: 'menuitem', class: 'danger', 'aria-label': `移除第 ${index + 1} 個積木` })) : null));
             return li;
           })),
+          draft.length ? autoHint(r) : null,
           el('div', { class: 'assign-bar' }, el('p', { text: `影片總長 ${duration(total)}${missing ? `（${missing} 個缺長度，未計入）` : ''}` }),
             editing ? [button('儲存這組', saveGroup, { class: 'primary', disabled: busy || !draft.length }),
               button('整組收回', () => changeGroup(editing.group, 'recall'), { disabled: busy || !!pendingEdit })] : [
@@ -1315,11 +1482,12 @@
     }
     function paint() {
       const focus = doc.activeElement?.id;
-      const selection = (focus === 'template-name' || focus === 'student-search') ? [doc.activeElement.selectionStart, doc.activeElement.selectionEnd] : null;
+      const selection = (focus === 'template-name' || focus === 'student-search' || focus?.startsWith?.('chapter-')) ? [doc.activeElement.selectionStart, doc.activeElement.selectionEnd] : null;
       const scrolls = ['students-column', 'selected-column', 'catalog-column'].map(id => [id, doc.getElementById(id)?.scrollTop || 0]);
       host.replaceChildren(...[el('header', { class: 'topbar' }, el('div', null, el('a', { href: '../', text: '學生儀表板' }), el('h1', { text: '影片指派' })), token ? button('登出', signOut, { disabled: false }) : null),
         error ? el('div', { class: 'error', role: 'alert' }, el('p', { text: error }), button('再試一次', () => { const action = retry; error = ''; retry = null; render(); return action?.(); })) : null,
         message ? el('p', { class: 'notice', role: 'status', text: message }) : null,
+        ready && !error ? workerAlert() : null,
         ready && !error ? el('div', { class: 'workspace' }, left(), middle(), right()) : null,
         dialog(),
         !token ? el('div', { class: 'login' }, el('h2', { text: '用老師帳號登入' }), el('p', { text: '選學生、挑積木，直接指派下一組。' }), el('div', { id: 'google-signin' })) : null].filter(Boolean));
@@ -1357,6 +1525,10 @@
         quiz.exa = new Set([...catalogs.values()].flatMap(c => c.items.filter(i => i.kind === 'exa').map(i => i.gid)));
         roster.forEach(s => quiz.states.set(s.videoId, { data: data.quiz[s.videoId] || null }));
       }
+      // 虛構的自動出卷設定與工作（只顯示；預覽不能寫）
+      roster.forEach(s => auto.modes.set(s.videoId, data.autoModes?.[s.videoId] === 'auto' ? 'auto' : 'manual'));
+      Object.entries(data.autoJobs || {}).forEach(([sid, jobs]) => auto.jobs.set(sid, jobs.map(j => ({ ...j, sid }))));
+      auto.jobsLoaded = true; auto.beatLoaded = true; auto.beat = data.autoWorker || null;
       draft = data.draft || []; render();
     }
     function init() {
