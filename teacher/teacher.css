@@ -139,7 +139,10 @@ select { width: 100%; background: #f8faf8; border: 1px solid #d7e2d9; padding: 9
 .catalog-item.is-active { outline: 2px solid #246b58; outline-offset: -2px; }
 .catalog-item.is-disabled { cursor: not-allowed; }
 .catalog-item.is-locked .catalog-content > .thumb-slot, .catalog-item.is-locked .catalog-title strong, .catalog-item.is-locked .catalog-content > small { opacity: .55; }
-.catalog-item .thumb-slot { height: 40px; margin-bottom: 4px; cursor: inherit; }
+/* 選積木縮圖：高度隨欄寬等比（縮圖寬 ≤640、比例同 810 寬原圖，百分比通用）。重點與預設只露標題列；講解裁掉「講解★★」標題列露前兩行。 */
+.catalog-item .thumb-slot { height: auto; aspect-ratio: 810 / 40; margin-bottom: 4px; cursor: inherit; }
+.catalog-item .thumb-slot.is-exa { aspect-ratio: 810 / 58; }
+.catalog-item .thumb-slot.is-exa img { margin-top: -4.6%; }
 .catalog-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .thumb-zoom { flex-shrink: 0; width: 26px; height: 24px; padding: 0; border-radius: 4px; border-color: #b9c9be; font-size: 13px; line-height: 1; cursor: zoom-in; }
 .thumb-zoom[hidden] { display: none; }

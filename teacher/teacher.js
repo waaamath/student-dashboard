@@ -144,10 +144,11 @@
     }
     // catalog＝選積木欄：縮圖只是整格的一部分（點了＝勾選，由整格處理），不能聚焦、不攔點擊；
     // 滑鼠停留照舊跳大圖，釘住改用標題旁的放大鈕（box.zoom，沒圖就跟縮圖一起隱藏）。
+    // 裁切（12-09 方案 B）：講解 is-exa 裁掉「講解★★」標題列、露前兩行；重點與其他 kind 走 is-focus 只露標題列（CSS 依寬度等比）。
     function thumbnail(item, catalog = false) {
       let data = null;
       const box = catalog
-        ? el('span', { class: 'thumb-slot catalog-thumb', 'aria-hidden': 'true', on: {
+        ? el('span', { class: 'thumb-slot catalog-thumb ' + (item.kind === 'exa' ? 'is-exa' : 'is-focus'), 'aria-hidden': 'true', on: {
           mouseenter: () => showThumb(box, data, false, item.gid, 'hover'),
           mouseleave: () => { if (!thumbPopup?.pinned) closeThumb(); } } })
         : el('button', { type: 'button', class: 'thumb-slot', 'aria-label': `預覽 ${label(item)}`, on: {
