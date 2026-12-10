@@ -818,14 +818,17 @@
           const progress = logic.groupEditProgress(group, events, summary), done = progress.filter(i => i.done).map(i => i.gid);
           const check = logic.validateGroupEdit(group, op.items, done);
           if (!check.valid) throw Object.assign(new Error('reported'), { reportedGid: check.gid, changed: true });
+          // 讀這組所有積木（含既有的）所在冊章的 videos，每個冊章只讀一次；
+          // 既有積木改用最新影片 ID（老師重傳影片換了 ID 時跟著更新），map 沒有才沿用舊 ID。
           const maps = new Map();
-          for (const i of op.items.filter(i => !group.items.some(old => old.gid === i.gid))) {
+          for (const i of op.items) {
             const key = `${i.book}_${i.chapter}`;
             if (!maps.has(key)) { const s = await tx.get(sdk.doc(sdk.db, 'videos', key)); maps.set(key, s.exists() ? s.data().map || {} : {}); }
           }
           const items = op.items.map(i => {
             const old = group.items.find(old => old.gid === i.gid);
-            const youtubeId = old?.youtubeId || maps.get(`${i.book}_${i.chapter}`)?.[i.gid];
+            const latest = maps.get(`${i.book}_${i.chapter}`)?.[i.gid];
+            const youtubeId = typeof latest === 'string' && latest.trim() ? latest : old?.youtubeId;
             if (typeof youtubeId !== 'string' || !youtubeId.trim()) throw Object.assign(new Error('missing video'), { missingItem: i });
             return storedItem(i, youtubeId, old);
           });
