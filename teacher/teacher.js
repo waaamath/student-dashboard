@@ -83,7 +83,9 @@
     // 影片類題自動出卷（階段 2）：auto.modes＝每位學生 settings/autoVariant 的 mode（沒有文件＝manual）；
     // auto.jobs＝collection group 讀到的全部工作（sid → 清單）；auto.beat＝meta/autoWorker；skip＝這次指派取消勾選。
     // 規則還沒部署或讀不到時 unavailable＝true：只是不顯示這些功能，不擋影片指派。
-    let auto = { modes: new Map(), jobs: new Map(), jobsLoaded: false, beat: null, beatLoaded: false, unavailable: false, skip: false, answers: new Map() };
+    // picked＝列印面板勾選要改成送印的工作（sid/id）。presenceAt＝上次寫老師頁打卡的時間（階段 3）。
+    let auto = { modes: new Map(), jobs: new Map(), jobsLoaded: false, beat: null, beatLoaded: false, unavailable: false, skip: false, answers: new Map(), picked: new Set() };
+    let presenceAt = 0;
     let historyMore, expandEvents, dropGroup, thumbObserver, thumbNodes = [], thumbCache = new Map(), thumbPopup = null;
     // 選積木欄：游標（roving focus）停在哪個 gid、鍵盤停留自動跳大圖的計時器、釘住大圖時點目錄要吞掉的那一下。
     let catalogCursor = null, catalogRows = [], previewTimer = null, previewTicket = 0, swallowClick = false, rendering = false;
@@ -251,7 +253,8 @@
     function stopListeners() { watchSerial++; unsubs.forEach(f => f()); unsubs = []; stopDetails(); }
     function reset() {
       quiz = { enabled: false, exa: null, catalogFailed: false, states: new Map() };
-      auto = { modes: new Map(), jobs: new Map(), jobsLoaded: false, beat: null, beatLoaded: false, unavailable: false, skip: false, answers: new Map() };
+      auto = { modes: new Map(), jobs: new Map(), jobsLoaded: false, beat: null, beatLoaded: false, unavailable: false, skip: false, answers: new Map(), picked: new Set() };
+      presenceAt = 0;
       thumbObserver?.disconnect(); closeThumb(); stopAutoPreview(); catalogCursor = null; catalogRows = []; swallowClick = false;
       thumbCache.forEach(p => p.then(d => { if (d?.url) win.URL.revokeObjectURL(d.url); })); thumbCache.clear(); thumbNodes = [];
       clearEditor(); historyMore = null; expandEvents = null; dropGroup = null; showRecalled = false;
@@ -308,6 +311,7 @@
         if (!index.exists() || !Array.isArray(index.data().chapters)) throw new Error('catalog');
         chapters = index.data().chapters;
         ready = true; message = ''; watchStudents(); render();
+        touchPresence(true);
         loadQuiz(gen);
         (options.api || api)(idToken, 'video.today').then(result => {
           if (gen !== generation) return;
@@ -1187,26 +1191,153 @@
         q.ready && q.remind ? button('暫不考', () => quizAction('snooze'), { title: `再多看 ${QUIZ_SNOOZE_MORE} 題才再提醒` }) : null);
     }
     // ── 影片類題自動出卷（階段 2；規格：討論/影片指派全自動類題列印_規劃書.md §3.1、§3.7）────────────
-    const AUTO_STATE = { queued: '排隊中', claimed: '出卷中', pdf_done: '出卷中（卷子已出，正在存草稿）', draft_done: '已存草稿',
+    // 自動出卷的「排隊中」改叫「等待出卷」（階段 3；任務組清單的「排隊中」不動）
+    const AUTO_STATE = { queued: '等待出卷', claimed: '出卷中', pdf_done: '出卷中（卷子已出，正在存草稿）', draft_done: '已存草稿',
       failed: '失敗', need_chapter: '等章名確認', cancelled: '已取消（任務組已收回）' };
     const AUTO_STEP = { map: '學生對照', pick: '抽類題', backup: '備份檢查', pdf: '出卷', record: '寫出卷紀錄', pending: '放進待發',
       draft: '存 Classroom 草稿', chapter: '章名確認', internal: '出卷電腦' };
     const AUTO_WAITING = ['queued', 'claimed', 'pdf_done'];
     const AUTO_STALE_MS = 15 * 60 * 1000;
-    const CHAPTER_BAD = /[\\/:*?"<>|]/;
+    // 檔名禁用字元＋LaTeX 特殊字元（章名進卷子頁首，會編譯失敗；複審 A4）＋控制字元；規則與 auto_variant 同一套
+    const CHAPTER_BAD = /[\\/:*?"<>|&%#_$^{}~\x00-\x1f]/;
+    const CHAPTER_BAD_TEXT = '章名要 1～30 字，不能有 \\ / : * ? " < > | & % # _ $ { } ~ ^ 這些字元。';
+    const hhmm = value => { const d = new Date(value); return Number.isNaN(d.getTime()) ? '' : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+    // 等待出卷中的兩種情況（常駐程式寫的 hold／retry；複審 A1、A2）：不是失敗，不用按重試。
+    function autoLabel(job) {
+      if (job.state === 'queued' && job.hold?.code === 'backup') return '等備份完成';
+      if (job.state === 'queued' && job.retry?.count) return '稍後自動重試';
+      return AUTO_STATE[job.state] || job.state;
+    }
+    function autoNote(job) {
+      if (job.state !== 'queued') return null;
+      if (job.hold?.code === 'backup') return el('p', { class: 'auto-note', text: '出卷電腦的備份還沒跑完（早上剛開機常見），備份好了會自己接著出卷，不用按重試。' });
+      if (job.retry?.count) {
+        const at = hhmm(job.retry.after);
+        return el('p', { class: 'auto-note', text: `暫時出錯，第 ${job.retry.count} 次自動重試${at ? `（約 ${at}）` : ''}：${job.retry.message || job.retry.code || ''}` });
+      }
+      return null;
+    }
     const autoMode = sid => auto.unavailable ? null : auto.modes.get(sid) || null;
     const wantsAuto = sid => !auto.unavailable && autoMode(sid) === 'auto' && !auto.skip;
     const jobsOf = sid => [...(auto.jobs.get(sid) || [])].sort((a, b) => logic.millis(b.createdAt) - logic.millis(a.createdAt));
-    const needsTeacher = sid => jobsOf(sid).filter(j => j.state === 'failed' || j.state === 'need_chapter').length;
-    // 有工作在等、但每台出卷電腦超過 15 分鐘沒有心跳（或從來沒有）→ 紅字。資料還沒讀到就不判斷。
+    const PRINT_TROUBLE = ['unknown', 'print_failed'];
+    const needsTeacher = sid => jobsOf(sid).filter(j => j.state === 'failed' || j.state === 'need_chapter' || PRINT_TROUBLE.includes(j.printState)).length;
+    // 出卷電腦閒置時（每 idleMinutes 分鐘才讀一次打卡）心跳也比較疏：門檻＝max(15 分鐘, idleMinutes＋5 分鐘)。
+    const staleMs = m => Math.max(AUTO_STALE_MS, ((Number(m?.idleMinutes) || 0) + 5) * 60000);
+    // 有工作在等、但每台出卷電腦都超過門檻沒有心跳（或從來沒有）→ 紅字。資料還沒讀到就不判斷。
     function workerAlert() {
       if (auto.unavailable || !auto.jobsLoaded || !auto.beatLoaded) return null;
-      const waiting = [...auto.jobs.values()].flat().filter(j => AUTO_WAITING.includes(j.state)).length;
+      const waiting = [...auto.jobs.values()].flat().filter(j => AUTO_WAITING.includes(j.state)
+        || (['copy_req', 'copying'].includes(j.printState) && j.printError?.code !== 'no_copy_folder')).length;
       if (!waiting) return null;
       const now = (options.now || Date.now)();
       const machines = Object.values(auto.beat?.machines || {});
-      if (machines.some(m => now - logic.millis(m?.at) < AUTO_STALE_MS)) return null;
-      return el('p', { class: 'auto-alert', role: 'alert', text: `出卷電腦沒有在跑：有 ${waiting} 份自動出卷在等，但出卷電腦超過 15 分鐘沒有回報。請打開 MSI（登入後背景程式會自己啟動）。` });
+      if (machines.some(m => now - logic.millis(m?.at) < staleMs(m))) return null;
+      const minutes = Math.round(Math.max(AUTO_STALE_MS, ...machines.map(staleMs)) / 60000);
+      return el('p', { class: 'auto-alert', role: 'alert', text: `出卷電腦沒有在跑：有 ${waiting} 份自動出卷在等，但出卷電腦超過 ${minutes} 分鐘沒有回報。請打開 MSI（登入後背景程式會自己啟動）。` });
+    }
+    // ── 列印線（階段 3）：常駐程式寫 printState；老師只能改成送印、取消送印、重印、標記已印（規則也只放行這四種）──
+    const PRINT_STATE = { wait: '等待到補習班列印', printing: '送印中', sent: '已送印', unknown: '待查（不知道有沒有印出來）',
+      print_failed: '沒有送印', copy_req: '要送印（處理中）', copying: '要送印（處理中）', copied: '已改送印' };
+    const PRINT_OPEN = ['wait', 'printing', 'unknown', 'print_failed', 'copy_req', 'copying'];
+    const NO_WIFI_NAME = ['no_ssid', 'netsh_failed'];
+    // 開著自動列印、最近回報的那台出卷電腦（心跳的 atSchool／wifi／printer）
+    function printMachine() {
+      const machines = Object.values(auto.beat?.machines || {}).filter(m => m?.print);
+      return machines.sort((a, b) => logic.millis(b.at) - logic.millis(a.at))[0] || null;
+    }
+    function placeText(m) {
+      if (!m) return '';
+      if (m.atSchool) return m.printer === 'ok' ? '出卷電腦在補習班，會依序印出來。'
+        : m.printer === 'no_probe_host' ? '出卷電腦還沒設定印表機位址（不會印）。' : '在補習班，但印表機連不到。';
+      return NO_WIFI_NAME.includes(m.wifi) ? '出卷電腦讀不到 Wi-Fi 名稱（當作不在補習班，不會印）。' : '出卷電腦不在補習班，到了會自動印。';
+    }
+    function printLabel(job) {
+      const ps = job.printState;
+      if (ps === 'copy_req' && job.printError?.code === 'no_copy_folder') return '要送印，但送印資料夾還沒設定';
+      if (ps === 'wait') {
+        const m = printMachine();
+        if (m?.atSchool && m.printer === 'no_probe_host') return '等待到補習班列印（出卷電腦還沒設定印表機位址）';
+        if (m?.atSchool && m.printer !== 'ok') return '等待到補習班列印（在補習班，但印表機連不到）';
+        if (m && !m.atSchool && NO_WIFI_NAME.includes(m.wifi)) return '等待到補習班列印（讀不到 Wi-Fi 名稱）';
+      }
+      return PRINT_STATE[ps] || ps;
+    }
+    const PRINT_ACTION = {
+      copy: { from: ['wait'], to: 'copy_req', at: 'copyReqAt', done: n => `已改成送印 ${n} 份：出卷電腦會把 PDF 複製到送印資料夾，這幾份不會自動印。` },
+      cancel: { from: ['copy_req'], to: 'wait', at: 'copyCancelAt', done: () => '已取消送印，改回等待到補習班列印。' },
+      reprint: { from: PRINT_TROUBLE, to: 'wait', at: 'reprintAt', done: () => '已改回等待列印：出卷電腦在補習班時會再印一份。' },
+      mark: { from: PRINT_TROUBLE, to: 'sent', at: 'printMarkedAt', done: () => '已標記為已印。' },
+    };
+    // 一份或勾選的多份一起改；交易裡重讀，狀態已變的那幾份不改（例如常駐程式剛開始送印）。
+    async function printAction(jobs, kind) {
+      if (busy || previewMode || !jobs.length) return;
+      const a = PRINT_ACTION[kind];
+      if (kind === 'reprint' && !confirm('確定沒有印出來才重印（會再印一份）。確定重印？')) return;
+      const gen = generation;
+      busy = true; error = ''; render();
+      try {
+        if (win.navigator.onLine === false) throw new Error('offline');
+        const refs = jobs.map(j => sdk.doc(collectionRef(j.sid, 'autoJobs'), j.id));
+        const n = await sdk.runTransaction(sdk.db, async tx => {
+          live(gen);
+          const snaps = [];
+          for (const ref of refs) snaps.push(await tx.get(ref));
+          let count = 0;
+          snaps.forEach((snap, i) => {
+            if (!snap.exists() || !a.from.includes(snap.data().printState)) return;
+            tx.update(refs[i], { printState: a.to, [a.at]: sdk.serverTimestamp() }); count++;
+          });
+          return count;
+        });
+        if (gen !== generation) return;
+        jobs.forEach(j => auto.picked.delete(j.sid + '/' + j.id));
+        message = !n ? '這份工作的狀態已經變了，請看最新狀態。'
+          : n < jobs.length ? `${a.done(n)}（另有 ${jobs.length - n} 份狀態已經變了，沒有改）` : a.done(n);
+        touchPresence(true);
+      } catch (_) { if (gen === generation) fail(() => printAction(jobs, kind)); }
+      finally { if (gen === generation) { busy = false; render(); } }
+    }
+    function printLine(job) {
+      const ps = job.printState;
+      if (!ps) return null;
+      const blocked = busy || previewMode, err = job.printError || {};
+      return el('div', { class: 'print-line is-' + ps },
+        el('span', { text: '列印：' + printLabel(job) }),
+        PRINT_TROUBLE.includes(ps) && err.message ? el('small', { class: 'auto-error', text: err.message }) : null,
+        ps === 'wait' ? button('改成送印', () => printAction([job], 'copy'), { disabled: blocked, title: '這份不自動印，改由送印處理（出卷電腦把 PDF 複製到送印資料夾）' }) : null,
+        ps === 'copy_req' ? button('取消送印', () => printAction([job], 'cancel'), { disabled: blocked, title: '改回等待到補習班列印' }) : null,
+        PRINT_TROUBLE.includes(ps) ? button('重印', () => printAction([job], 'reprint'), { disabled: blocked, title: '確定沒有印出來才按：出卷電腦在補習班時會再印一份' }) : null,
+        PRINT_TROUBLE.includes(ps) ? button('標記已印', () => printAction([job], 'mark'), { disabled: blocked, title: '已經印好（或自己印了）時按' }) : null);
+    }
+    // 版面最上方：全部「等待到補習班列印」的卷子，可勾多份一起改成送印；附出卷電腦現在在哪裡。
+    function printPanel() {
+      if (auto.unavailable || !auto.jobsLoaded) return null;
+      const waits = [...auto.jobs.values()].flat().filter(j => j.printState === 'wait')
+        .sort((a, b) => logic.millis(a.createdAt) - logic.millis(b.createdAt));
+      if (!waits.length) return null;
+      const key = j => j.sid + '/' + j.id, blocked = busy || previewMode;
+      const picked = waits.filter(j => auto.picked.has(key(j)));
+      const nameOf = sid => roster.find(s => s.videoId === sid)?.name || '學生';
+      const where = placeText(printMachine());
+      return el('div', { class: 'print-panel', role: 'region', 'aria-label': '等待到補習班列印' },
+        el('div', null, el('b', { text: `等待到補習班列印 ${waits.length} 份` }), where ? el('small', { text: where }) : null),
+        el('ul', { class: 'print-list' }, waits.map(j => el('li', null, el('label', null,
+          el('input', { type: 'checkbox', id: 'print-pick-' + j.sid + '-' + j.id, checked: auto.picked.has(key(j)), disabled: blocked,
+            on: { change: e => { if (e.target.checked) auto.picked.add(key(j)); else auto.picked.delete(key(j)); render(); } } }),
+          el('span', { text: `${nameOf(j.sid)}・${j.paperStem || '卷子'}` }))))),
+        button(`勾選的 ${picked.length} 份改成送印`, () => printAction(picked, 'copy'), { disabled: blocked || !picked.length,
+          title: '改由送印處理：出卷電腦會把 PDF 複製到送印資料夾，這幾份不會自動印' }));
+    }
+    // 老師頁打卡（階段 3）：頁面開著且在前景時寫 meta/teacherPresence { at }（開頁、每 3 分鐘、回到前景、按列印鈕時），
+    // 出卷電腦閒置時只讀這一份；切到背景或關掉就停。寫不進去（規則還沒部署、離線）不影響畫面。
+    const PRESENCE_EVERY_MS = 3 * 60 * 1000;
+    function touchPresence(force = false) {
+      if (!ready || previewMode || !sdk?.setDoc || doc.hidden || doc.visibilityState === 'hidden') return;
+      const now = (options.now || Date.now)();
+      if (!force && now - presenceAt < PRESENCE_EVERY_MS) return;
+      presenceAt = now;
+      Promise.resolve().then(() => sdk.setDoc(sdk.doc(sdk.db, 'meta', 'teacherPresence'), { at: sdk.serverTimestamp() })).catch(() => {});
     }
     async function setAutoMode(sid, mode) {
       if (busy || previewMode || autoMode(sid) === mode) return;
@@ -1229,7 +1360,7 @@
       let answer;
       if (kind === 'chapter') {
         answer = String(name ?? '').trim();
-        if (!answer || answer.length > 30 || CHAPTER_BAD.test(answer)) { message = '章名要 1～30 字，不能有 \\ / : * ? " < > | 這些字元。'; render(); return; }
+        if (!answer || answer.length > 30 || CHAPTER_BAD.test(answer)) { message = CHAPTER_BAD_TEXT; render(); return; }
       }
       const gen = generation, ref = sdk.doc(collectionRef(job.sid, 'autoJobs'), job.id);
       busy = true; error = ''; render();
@@ -1266,8 +1397,10 @@
       const input = job.state === 'need_chapter' ? el('input', { id: 'chapter-' + job.id, type: 'text', maxlength: 30, 'aria-label': `第 ${ch.chapter} 章的章名`,
         value: auto.answers.has(key) ? auto.answers.get(key) : ch.suggested || '', on: { input: e => auto.answers.set(key, e.target.value) } }) : null;
       return el('li', { class: 'auto-job is-' + job.state, 'data-job': job.id },
-        el('div', null, el('strong', { text: AUTO_STATE[job.state] || job.state }), el('small', { text: `${title}${job.paperStem ? '・' + job.paperStem : ''}` }),
+        el('div', null, el('strong', { text: autoLabel(job) }), el('small', { text: `${title}${job.paperStem ? '・' + job.paperStem : ''}` }),
           job.markedDoneAt ? el('small', { class: 'muted', text: '（老師手動標記完成）' }) : null),
+        autoNote(job),
+        printLine(job),
         job.state === 'failed' ? el('p', { class: 'auto-error', text: `卡在「${AUTO_STEP[err.step] || err.step || '不明的步驟'}」：${err.message || err.code || '原因不明'}` }) : null,
         job.state === 'failed' ? el('div', { class: 'auto-actions' },
           button('重試', () => jobAction(job, 'retry'), { disabled: blocked, title: '改回排隊，出卷電腦從失敗那步接著做（不會重出已出好的卷）' }),
@@ -1283,14 +1416,15 @@
       const mode = autoMode(r.videoId);
       if (!mode) return el('p', { class: 'auto-panel muted', text: '自動出類題設定讀取中…' });
       const on = mode === 'auto';
-      const jobs = jobsOf(r.videoId), open = jobs.filter(j => j.state !== 'draft_done' && j.state !== 'cancelled');
+      const jobs = jobsOf(r.videoId), open = jobs.filter(j => (j.state !== 'draft_done' && j.state !== 'cancelled') || PRINT_OPEN.includes(j.printState));
       const shown = [...open, ...jobs.filter(j => !open.includes(j)).slice(0, Math.max(0, 3 - open.length))];
+      const printing = !!printMachine();
       return el('div', { class: 'auto-panel' },
         el('b', { text: '類題出卷' }),
         el('span', { class: 'seg', role: 'group', 'aria-label': '類題出卷方式' },
           button('自動', () => setAutoMode(r.videoId, 'auto'), { 'aria-pressed': String(on), disabled: busy || previewMode }),
           button('手動', () => setAutoMode(r.videoId, 'manual'), { 'aria-pressed': String(!on), disabled: busy || previewMode })),
-        el('small', { text: on ? '自動：每次指派後自動出類題（每個講解 3 題）→ 存 Classroom 草稿。列印之後再加。' : '手動：照舊，自己用選題工具出類題。' }),
+        el('small', { text: on ? `自動：每次指派後自動出類題（每個講解 3 題）→ 存 Classroom 草稿${printing ? ' → 出卷電腦在補習班時自動列印（不在就等）' : ''}。` : '手動：照舊，自己用選題工具出類題。' }),
         shown.length ? el('ul', { class: 'auto-jobs', 'aria-label': '自動出卷狀態' }, shown.map(j => jobRow(j, r))) : null);
     }
     // 指派鈕上方：這次會不會自動出卷，可以單次取消（只影響這一次）。
@@ -1491,6 +1625,7 @@
         error ? el('div', { class: 'error', role: 'alert' }, el('p', { text: error }), button('再試一次', () => { const action = retry; error = ''; retry = null; render(); return action?.(); })) : null,
         message ? el('p', { class: 'notice', role: 'status', text: message }) : null,
         ready && !error ? workerAlert() : null,
+        ready && !error ? printPanel() : null,
         ready && !error ? el('div', { class: 'workspace' }, left(), middle(), right()) : null,
         dialog(),
         !token ? el('div', { class: 'login' }, el('h2', { text: '用老師帳號登入' }), el('p', { text: '選學生、挑積木，直接指派下一組。' }), el('div', { id: 'google-signin' })) : null].filter(Boolean));
@@ -1557,7 +1692,8 @@
       render(); win.addEventListener('load', renderSignIn, { once: true });
       win.addEventListener('pagehide', () => { reset(); if (sdk) sdk.signOut(sdk.auth).catch(() => {}); });
       win.addEventListener('beforeunload', e => { if (dirty() || busy || pendingEdit) { e.preventDefault(); e.returnValue = ''; } });
-      win.setInterval(() => { if (ready && !busy) render(); }, 30000);
+      win.setInterval(() => { touchPresence(); if (ready && !busy) render(); }, 30000);
+      doc.addEventListener?.('visibilitychange', () => touchPresence(true));
     }
     return { init, load, signOut, select, toggle, move, moveTo, sortDraft, assign, resolve, chooseChapter, preview, checkStudent, cancelDialog, beginEdit, endEdit, saveGroup,
       prepareBatch, sendBatch, retryBatch, changeGroup, deleteGroup, applyTemplate, continueLast };

@@ -147,9 +147,22 @@ select { width: 100%; background: #f8faf8; border: 1px solid #d7e2d9; padding: 9
 .auto-job.is-need_chapter { border-left-color: #e0a100; }
 .auto-job.is-draft_done { border-left-color: #39724b; }
 .auto-error { margin: 4px 0; color: #b3261e; font-size: 13px; }
+.auto-note { margin: 4px 0; color: #4d5e59; font-size: 13px; }
 .auto-actions, .auto-chapter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 4px; font-size: 13px; }
 .auto-actions button, .auto-chapter button { font-size: 12px; padding: 5px 9px; }
 .auto-chapter input { width: 12em; padding: 4px 6px; }
+/* 列印線（階段 3） */
+.print-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 4px; font-size: 13px; color: #1f5c4a; }
+.print-line .auto-error { flex-basis: 100%; }
+.print-line button { font-size: 12px; padding: 5px 9px; }
+.print-line.is-unknown, .print-line.is-print_failed { color: #b3261e; font-weight: 700; }
+.print-line.is-sent, .print-line.is-copied { color: #39724b; }
+.print-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 10px; padding: 8px 12px; border-radius: 8px; background: #eef4fb; font-size: 14px; }
+.print-panel > div { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; flex-basis: 100%; }
+.print-panel small { color: #4d5e59; }
+.print-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; flex-basis: 100%; }
+.print-list label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.print-panel button { font-size: 12px; padding: 5px 9px; }
 .quiz-line { color: #4d6358; } .quiz-line.is-due { color: #b34138; font-weight: 650; }
 /* 選積木欄：整格可點、鍵盤游標、縮圖 40px、標題旁放大鈕（2026-12-08） */
 .catalog .column-title { flex-wrap: wrap; }
