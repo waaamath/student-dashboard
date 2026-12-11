@@ -4,7 +4,7 @@
 (function () {
   // 兩個值都是公開資訊：CLIENT_ID 同儀表板；API_URL 是收件程式的網頁應用程式網址，部署後填入。
   const CLIENT_ID = '863861496583-i8ttdlflo03fscvcbvdc3hibqds4v7rn.apps.googleusercontent.com';
-  const API_URL = '';
+  const API_URL = 'https://script.google.com/macros/s/AKfycbxmVCNr-uYo0ZZiIo2YASMFACfZ4aa2loYg8PXl3B6iWviEjv_q7kqg6uuWUHP37etH/exec';
 
   const GRADES = [['J1', '國一'], ['J2', '國二'], ['J3', '國三'], ['S1', '高一'], ['S2', '高二'], ['S3', '高三']];
   const MATH_CHOICES = [['A', '數A'], ['B', '數B'], ['unsure', '不確定']];
