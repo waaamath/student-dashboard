@@ -85,6 +85,11 @@
     // 規則還沒部署或讀不到時 unavailable＝true：只是不顯示這些功能，不擋影片指派。
     // picked＝列印面板勾選要改成送印的工作（sid/id）。presenceAt＝上次寫老師頁打卡的時間（階段 3）。
     let auto = { modes: new Map(), jobs: new Map(), jobsLoaded: false, beat: null, beatLoaded: false, unavailable: false, skip: false, answers: new Map(), picked: new Set() };
+    // 看完自動接下一組（2026-12-14）：modes＝每位學生 settings/videoFlow.autoNext（沒有文件＝關＝false）；
+    // held＝左欄「看完了、等開放」：只對開關關、摘要目前組還沒開始看的學生，監聽那一份組文件看 held（held 不進摘要）。
+    // stops＝sid → { id, stop }。讀不到設定時 unavailable＝true：只是不顯示開關，不擋指派。
+    const freshNext = () => ({ modes: new Map(), held: new Map(), stops: new Map(), valid: null, unavailable: false });
+    let nextFlow = freshNext();
     let presenceAt = 0;
     let historyMore, expandEvents, dropGroup, thumbObserver, thumbNodes = [], thumbCache = new Map(), thumbPopup = null;
     // 選積木欄：游標（roving focus）停在哪個 gid、鍵盤停留自動跳大圖的計時器、釘住大圖時點目錄要吞掉的那一下。
@@ -254,6 +259,7 @@
     function reset() {
       quiz = { enabled: false, exa: null, catalogFailed: false, states: new Map() };
       auto = { modes: new Map(), jobs: new Map(), jobsLoaded: false, beat: null, beatLoaded: false, unavailable: false, skip: false, answers: new Map(), picked: new Set() };
+      nextFlow.stops.forEach(s => s.stop()); nextFlow = freshNext();
       presenceAt = 0;
       thumbObserver?.disconnect(); closeThumb(); stopAutoPreview(); catalogCursor = null; catalogRows = []; swallowClick = false;
       thumbCache.forEach(p => p.then(d => { if (d?.url) win.URL.revokeObjectURL(d.url); })); thumbCache.clear(); thumbNodes = [];
@@ -351,9 +357,10 @@
             update(snap); r.loaded.add(name); render();
           }, () => { if (valid()) fail(() => { watchStudents(); render(); }); }));
         };
-        listen('summary', studentRef(st.videoId), s => { r.summaryExists = s.exists(); r.summary = r.summaryExists ? s.data() : {}; if (selected === st.videoId) detailRefresh?.(); });
+        listen('summary', studentRef(st.videoId), s => { r.summaryExists = s.exists(); r.summary = r.summaryExists ? s.data() : {}; syncHeld(st.videoId); if (selected === st.videoId) detailRefresh?.(); });
       });
       watchAuto(valid);
+      watchNextFlow(valid);
       if (selected && !multiple()) watchDetails(selected);
     }
     // 自動出卷：設定（每人一份）、全部工作（collection group，不加篩選＝不需要另建索引）、心跳。
@@ -380,6 +387,35 @@
         auto.beat = snap.exists() ? snap.data() : null; auto.beatLoaded = true; render();
       }, off));
     }
+    // 看完自動接下一組：每人一份開關（和 autoVariant 一樣整頁都在聽）；左欄標記另見 syncHeld。
+    function watchNextFlow(valid) {
+      nextFlow.valid = valid;
+      unsubs.push(() => { nextFlow.stops.forEach(s => s.stop()); nextFlow.stops.clear(); nextFlow.held.clear(); });
+      roster.forEach(st => unsubs.push(sdk.onSnapshot(sdk.doc(collectionRef(st.videoId, 'settings'), 'videoFlow'), snap => {
+        if (!valid()) return;
+        nextFlow.modes.set(st.videoId, snap.exists() && snap.data().autoNext === true);
+        syncHeld(st.videoId); render();
+      }, () => { if (valid()) { nextFlow.unavailable = true; render(); } })));
+    }
+    // 左欄「看完了、等開放」：開關關、摘要目前組還沒開始看時，只監聽那一組的文件（每人最多一份）。
+    // 目前組換了、開始看了、開關打開就停掉；開始看過才被 held 擋住的少見情況只在中欄顯示。
+    function syncHeld(sid) {
+      const valid = nextFlow.valid, r = records.get(sid);
+      if (previewMode || !valid || !valid() || !r || !nextFlow.modes.has(sid)) return;
+      const id = logic.releaseCandidate(r.summary, nextFlow.modes.get(sid)), old = nextFlow.stops.get(sid);
+      if (old?.id === id) return;
+      old?.stop(); nextFlow.stops.delete(sid); nextFlow.held.delete(sid);
+      if (!id) return;
+      const entry = { id, stop: () => {} };
+      nextFlow.stops.set(sid, entry);
+      entry.stop = sdk.onSnapshot(sdk.doc(collectionRef(sid, 'groups'), id), snap => {
+        if (!valid() || nextFlow.stops.get(sid) !== entry) return;
+        const g = snap.exists() ? snap.data() : null;
+        nextFlow.held.set(sid, !!g && g.status === 'assigned' && g.held === true); render();
+      }, () => {});
+    }
+    const autoNextOf = sid => nextFlow.modes.get(sid) === true;
+    const waitingRelease = sid => !autoNextOf(sid) && nextFlow.held.get(sid) === true;
     function watchDetails(sid) {
       stopDetails();
       if (previewMode || multiple()) return;
@@ -632,7 +668,8 @@
         const result = await writeAssignment(op, gen);
         if (gen !== generation) return;
         pendingAssign = null; draft = []; unlocked.clear(); auto.skip = false;
-        message = `已指派新的一組，共 ${result.items.length} 個積木。${op.autoQueued ? '幾分鐘內會自動出類題並存成 Classroom 草稿。' : ''}`;
+        message = `已指派新的一組，共 ${result.items.length} 個積木。${op.autoQueued ? '幾分鐘內會自動出類題並存成 Classroom 草稿。' : ''}`
+          + (result.held === true && !autoNextOf(op.sid) ? '這組排在後面，學生看完目前這組後要按「開放這組」才能看。' : '');
       } catch (e) {
         if (gen !== generation) return;
         if (e.missingItem) {
@@ -685,8 +722,10 @@
             op.autoQueued = setting.exists() && setting.data().mode === 'auto';
           }
           live(gen);
+          // 看完自動接下一組：學生還有沒看完的組、這組排在後面（預排）才寫 held；學生開關開時規則與學生頁都忽略它。
+          op.held = logic.assignHeld(summary, op.mode);
           const group = { seq: logic.assignmentSeq(summary, op.mode), status: 'assigned', items,
-            gids: items.map(i => i.gid), createdAt: sdk.serverTimestamp() };
+            gids: items.map(i => i.gid), createdAt: sdk.serverTimestamp(), ...(op.held ? { held: true } : {}) };
           if (oldRef) {
             tx.update(oldRef, { status: 'recalled' });
             summary = { ...summary, activeGroups: summary.activeGroups.filter(g => g.id !== current.id),
@@ -1003,7 +1042,7 @@
     }
     function matchingStudents() {
       const query = searchText.trim(), now = (options.now || Date.now)();
-      const priority = r => r.summaryExists === false || logic.summaryStatus(r.summary, now).waiting;
+      const priority = r => r.summaryExists === false || logic.summaryStatus(r.summary, now).waiting || waitingRelease(r.videoId);
       return roster.map(s => records.get(s.videoId)).filter(Boolean)
         .filter(r => (filter !== 'today' || today.includes(r.videoId))
           && (!classFilter || r.className === classFilter) && (!query || r.name.includes(query)))
@@ -1068,7 +1107,8 @@
       el('div', { class: 'student-heading' }, el('strong', { text: r.name }), el('small', { text: r.className })),
       autoMode(r.videoId) === 'auto' ? el('span', { class: 'auto-badge', text: '自動出類題' }) : null,
       needsTeacher(r.videoId) ? el('span', { class: 'badge ask', text: `自動出卷要處理 ${needsTeacher(r.videoId)}` }) : null,
-      el('span', { class: d.waiting || r.summaryExists === false ? 'waiting' : 'muted', text: !r.loaded.has('summary') ? '讀取中…' : r.summaryExists === false ? '尚未指派' : !d.known ? '進度待同步' : d.waiting ? '等待指派' : `進行到第 ${d.position} 個（共 ${d.current.gids.length} 個）` }),
+      el('span', { class: d.waiting || r.summaryExists === false || waitingRelease(r.videoId) ? 'waiting' : 'muted', text: !r.loaded.has('summary') ? '讀取中…' : r.summaryExists === false ? '尚未指派' : !d.known ? '進度待同步' : d.waiting ? '等待指派'
+        : waitingRelease(r.videoId) ? '看完了、等開放' : `進行到第 ${d.position} 個（共 ${d.current.gids.length} 個）` }),
       d.askCount ? el('span', { class: 'badge ask', text: `待問 ${d.askCount}` }) : null,
       d.watchingGid ? el('small', { class: 'watching', text: `正在看・${r.summary.watchingLabel || '積木 ' + d.watchingGid}` }) : null,
       (q => q ? el('small', { class: q.remind ? 'quiz-line is-due' : 'quiz-line', text: q.remind ? `${q.text}・該小考了` : q.text }) : null)(quizInfo(r)));
@@ -1090,7 +1130,10 @@
     }
     function groupRow(g, d, currentId) {
       const r = rec(), position = g.items.findIndex(i => !i.done) + 1;
-      const status = g.status === 'recalled' ? '已收回' : g.complete ? '已完成' : g.id === currentId ? `進行中 ${position}/${g.items.length}` : '排隊中';
+      // 看完自動接下一組：預排的組（held）在這位學生開關關時要老師開放；開關開時忽略 held、照舊顯示。
+      const gated = g.status === 'assigned' && !g.complete && logic.groupGate(g, autoNextOf(r.videoId)) === 'held';
+      const status = g.status === 'recalled' ? '已收回' : g.complete ? '已完成' : gated ? (g.id === currentId ? '看完前一組、等老師開放' : '排隊中・等老師開放')
+        : g.id === currentId ? `進行中 ${position}/${g.items.length}` : '排隊中';
       const seconds = g.items.reduce((sum, i) => sum + (metadata(i)?.duration_s || 0), 0);
       const expanded = r.expanded?.has(g.id);
       // 已收回的組：畫面上已知有卷號或學生事件就直接顯示原因、不給刪除鈕；不知道的（事件還沒載入）交給交易裡的檢查。
@@ -1099,7 +1142,10 @@
       return el('section', { class: 'group-card', 'data-group': g.id },
         el('div', { class: 'group-heading' }, el('h3', { text: status }),
           el('small', { text: `${g.items.length} 個積木・影片總長 ${duration(seconds)}` }),
-          practiceNote(g)),
+          practiceNote(g),
+          gated ? el('span', { class: 'badge held', text: '🔒 等老師開放' }) : null),
+        gated ? button('開放這組', () => releaseGroup(g), { class: 'primary', disabled: busy || previewMode || !!pendingEdit || !!pendingAssign || !!batch,
+          'aria-label': `開放${groupName(g)}` }) : null,
         button(expanded ? '收合積木' : '展開積木', () => {
           if (!r.expanded) r.expanded = new Set();
           if (expanded) r.expanded.delete(g.id); else { r.expanded.add(g.id); expandEvents?.(g); expandCatalogs(g); }
@@ -1353,6 +1399,70 @@
       } catch (_) { if (gen === generation) fail(() => setAutoMode(sid, mode)); }
       finally { if (gen === generation) { busy = false; render(); } }
     }
+    // 看完自動接下一組：即時存（和自動出卷的開關同一種寫法）。改開關不用動既有的組。
+    async function setAutoNext(sid, on) {
+      if (busy || previewMode || nextFlow.unavailable || !nextFlow.modes.has(sid) || autoNextOf(sid) === on) return;
+      const gen = generation; busy = true; error = ''; render();
+      try {
+        if (win.navigator.onLine === false) throw new Error('offline');
+        // 切到「關」時，開著期間學生已經看過（看到一半或看完）的 held 組一起開放，免得看一半的組被鎖、
+        // 看完的組不能重看。判斷用交易裡讀的最新摘要（學生 start／report 都會改摘要，同時發生會重試）；
+        // 還沒開始看的預排組維持 held。切到「開」不動任何組。
+        const released = await sdk.runTransaction(sdk.db, async tx => {
+          live(gen);
+          let refs = [];
+          if (!on) {
+            const summary = (await tx.get(studentRef(sid))).data?.();
+            const snap = await sdk.getDocsFromServer(sdk.query(collectionRef(sid, 'groups'), sdk.where('held', '==', true)));
+            const groups = await Promise.all(snap.docs.map(async d => {
+              const ref = sdk.doc(collectionRef(sid, 'groups'), d.id), s = await tx.get(ref);
+              return { ref, group: s.exists() ? { ...s.data(), id: d.id } : null };
+            }));
+            refs = groups.filter(g => g.group && logic.touchedHeld(g.group, summary)).map(g => g.ref);
+          }
+          live(gen);
+          refs.forEach(ref => tx.update(ref, { held: false, releasedAt: sdk.serverTimestamp() }));
+          tx.set(sdk.doc(collectionRef(sid, 'settings'), 'videoFlow'), { autoNext: on, updatedAt: sdk.serverTimestamp() });
+          return refs.length;
+        });
+        if (gen !== generation) return;
+        nextFlow.modes.set(sid, on); syncHeld(sid);
+        message = on ? '已打開：看完一組後，預排的下一組學生自己按「繼續下一組」就能看。'
+          : '已關閉：預排的下一組要按「開放這組」學生才能看。' + (released ? `學生已經看過的 ${released} 組一併開放，不會被鎖住。` : '');
+      } catch (_) { if (gen === generation) fail(() => setAutoNext(sid, on)); }
+      finally { if (gen === generation) { busy = false; render(); } }
+    }
+    // 「開放這組」：held → false，記下開放時間。只動這一組，不動摘要（held 不進摘要）；學生頁監聽到就解鎖。
+    async function releaseGroup(group) {
+      if (busy || previewMode || multiple() || pendingEdit || !selected) return;
+      const gen = generation, sid = selected; busy = true; error = ''; render();
+      try {
+        if (win.navigator.onLine === false) throw new Error('offline');
+        const result = await sdk.runTransaction(sdk.db, async tx => {
+          live(gen);
+          const ref = sdk.doc(collectionRef(sid, 'groups'), group.id), snap = await tx.get(ref);
+          if (!snap.exists() || snap.data().status !== 'assigned') return 'changed';
+          if (snap.data().held !== true) return 'already';
+          live(gen); tx.update(ref, { held: false, releasedAt: sdk.serverTimestamp() });
+          return 'released';
+        });
+        if (gen !== generation) return;
+        message = result === 'changed' ? '這組已被收回或刪除，請重新確認。' : `已開放${groupName(group)}，學生頁會即時解鎖。`;
+      } catch (_) { if (gen === generation) fail(() => releaseGroup(group)); }
+      finally { if (gen === generation) { busy = false; render(); } }
+    }
+    function flowPanel(r) {
+      const title = el('b', { text: '看完自動接下一組' });
+      if (nextFlow.unavailable) return el('p', { class: 'auto-panel muted', text: '「看完自動接下一組」設定暫時讀不到（影片指派照常可用）。' });
+      if (!nextFlow.modes.has(r.videoId)) return el('p', { class: 'auto-panel muted', text: '「看完自動接下一組」設定讀取中…' });
+      const on = autoNextOf(r.videoId);
+      return el('div', { class: 'auto-panel flow-panel' }, title,
+        el('span', { class: 'seg', role: 'group', 'aria-label': '看完自動接下一組' },
+          button('開', () => setAutoNext(r.videoId, true), { 'aria-pressed': String(on), disabled: busy || previewMode }),
+          button('關', () => setAutoNext(r.videoId, false), { 'aria-pressed': String(!on), disabled: busy || previewMode })),
+        el('small', { text: on ? '開：看完一組後，預排好的下一組學生自己按「繼續下一組」就能看。'
+          : '關：預排好的下一組要你按「開放這組」學生才能看（沒預排時照舊等你指派）。' }));
+    }
     // 老師只能做三件事（規則也只放行這三種）：重試、標記完成、回答章名。都在交易裡先確認目前狀態。
     async function jobAction(job, kind, name) {
       if (busy || previewMode) return;
@@ -1453,6 +1563,7 @@
       return el('section', { class: 'column selected', id: 'selected-column' },
         editing ? el('div', { class: 'editing-banner', role: 'status' }, el('strong', { text: `正在編輯：${groupName(editing.group)}` }), button('結束編輯', endEdit, { disabled: busy || !!pendingEdit })) : null,
         el('div', { class: 'column-title' }, el('h2', { text: multiple() ? '多人指派' : r.name }), el('small', { text: multiple() ? `${checked.size} 位學生` : r.className })),
+        !multiple() ? flowPanel(r) : null,
         !multiple() ? quizPanel(r) : null,
         !multiple() ? autoPanel(r) : null,
         !multiple() ? [el('h2', { text: '任務組清單' }),
@@ -1667,6 +1778,12 @@
       roster.forEach(s => auto.modes.set(s.videoId, data.autoModes?.[s.videoId] === 'auto' ? 'auto' : 'manual'));
       Object.entries(data.autoJobs || {}).forEach(([sid, jobs]) => auto.jobs.set(sid, jobs.map(j => ({ ...j, sid }))));
       auto.jobsLoaded = true; auto.beatLoaded = true; auto.beat = data.autoWorker || null;
+      // 虛構的「看完自動接下一組」開關（沒寫＝關）與左欄等開放標記（預覽不監聽，直接看虛構組的 held）
+      roster.forEach(s => {
+        const on = data.autoNext?.[s.videoId] === true, id = logic.releaseCandidate(records.get(s.videoId).summary, on);
+        nextFlow.modes.set(s.videoId, on);
+        if (id && (s.groups || []).some(g => g.id === id && g.held === true)) nextFlow.held.set(s.videoId, true);
+      });
       draft = data.draft || []; render();
     }
     function init() {
@@ -1696,7 +1813,7 @@
       doc.addEventListener?.('visibilitychange', () => touchPresence(true));
     }
     return { init, load, signOut, select, toggle, move, moveTo, sortDraft, assign, resolve, chooseChapter, preview, checkStudent, cancelDialog, beginEdit, endEdit, saveGroup,
-      prepareBatch, sendBatch, retryBatch, changeGroup, deleteGroup, applyTemplate, continueLast };
+      prepareBatch, sendBatch, retryBatch, changeGroup, deleteGroup, applyTemplate, continueLast, setAutoNext, releaseGroup };
   }
   return { create, quizQualified, quizCount };
 });

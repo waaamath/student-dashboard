@@ -91,12 +91,18 @@
   }
   const orderGroups = groups => [...groups].sort((a, b) => a.seq - b.seq || a.id.localeCompare(b.id));
   const recentGroups = groups => orderGroups(groups).slice(-10);
+  // 看完自動接下一組（2026-12-14）：老師預排（append）時寫 held: true；學生的開關 autoNext 不是 true
+  // （沒有設定文件也算關）時，這組要等老師按「開放這組」（held: false）才能看。規則 start 時同樣判斷。
+  const groupGate = (group, autoNext) => group && group.held === true && autoNext !== true ? 'held' : 'open';
+  // 學生還有沒看完的組、新組排在後面時才 held；沒有目前組（直接指派）、插隊、取代都是老師當下要學生看的。
+  const assignHeld = (summary, mode) => mode === 'append' && !!summaryStatus(summary).current;
   // Input is one derived group's progress. Completed items stay replayable even
-  // when a teacher inserts an unfinished item before them.
-  function itemAccess(group) {
+  // when a teacher inserts an unfinished item before them. A held group locks every
+  // item (rules reject any start in it, replays included) until the teacher releases it.
+  function itemAccess(group, gate = 'open') {
     const current = group.items.findIndex(i => !i.done);
     return group.items.map((item, index) => ({ ...item,
-      access: item.done ? 'done' : index === current ? 'current' : 'locked' }));
+      access: gate === 'held' ? 'held' : item.done ? 'done' : index === current ? 'current' : 'locked' }));
   }
   function groupEditProgress(group, events, summary) {
     const active = summary?.activeGroups?.find(g => g.id === group.id);
@@ -133,7 +139,9 @@
     return { ...summary, activeGroups };
   }
   const reopensGroup = (group, items) => group.items.every(i => i.done) && items.some(i => !group.items.some(old => old.gid === i.gid && old.done));
-  function derive(groups, events, summary) {
+  // autoNext：學生 settings/videoFlow.autoNext（學生頁才傳）。held＝目前這組要等老師開放；current 不變，
+  // 仍是第一個沒看完的 assigned 組（摘要、老師頁、家長頁都照舊）。
+  function derive(groups, events, summary, autoNext) {
     const ordered = orderGroups(groups);
     const byGroup = new Map(ordered.map(g => [g.id, g]));
     const reports = new Map(), latest = new Map(), resolves = new Map(), again = new Map(), finished = new Set();
@@ -170,7 +178,7 @@
       : [...latest.values()].filter(e => e.result === 'ask' && !resolves.has(e.gid));
     return { groups: progress, current, lastCompleted: completed[0] || null, pending,
       doneCount: assigned.reduce((n, g) => n + g.doneCount, 0), askCount: pending.length,
-      againCount: Object.fromEntries(again), waiting: !current };
+      againCount: Object.fromEntries(again), waiting: !current, held: groupGate(current, autoNext) === 'held' };
   }
   // The summary is the serialization point for every writer. It includes ALL unfinished
   // groups, even those outside the ten-group history window. No client clock decides progress.
@@ -201,6 +209,20 @@
     return { known: s.version === 5, waiting: s.version === 5 && !current, current,
       position: current ? current.gids.findIndex(gid => !current.doneGids.includes(gid)) + 1 : 0,
       askCount: s.askCount || 0, watchingGid: age >= 0 && age < 600000 ? s.watchingGid : null };
+  }
+  // 老師頁左欄「看完了、等開放」要讀哪一組：開關不是開、摘要的目前組還沒開始看（沒有事件、沒有完成的積木）。
+  // 只回傳組 ID，是否 held 由老師頁讀那一份組文件決定（held 不進摘要）。開始看過的組不在這裡標記。
+  function releaseCandidate(summary, autoNext) {
+    if (autoNext === true) return null;
+    const current = summaryStatus(summary).current;
+    return current && !current.started && !current.doneGids.length ? current.id : null;
+  }
+  // 老師把開關切到「關」時要一起開放的組：held 的指派中組，學生已經動過（v5 摘要裡不在 activeGroups＝已看完，
+  // 或那筆 started／doneGids 有東西）。還沒開始看的預排組不算。摘要不是 v5 時一律不算（判斷不了，維持 held）。
+  function touchedHeld(group, summary) {
+    if (!group || group.status !== 'assigned' || group.held !== true || summary?.version !== 5) return false;
+    const active = (summary.activeGroups || []).find(g => g.id === group.id);
+    return !active || !!active.started || (active.doneGids || []).length > 0;
   }
   function assignmentSeq(summary, mode) {
     const current = summaryStatus(summary).current;
@@ -303,5 +325,6 @@
       : `${m[1] === 'j' ? '國中' : ''}第${m[2]}冊${m[3]}`;
   }
   return { derive, itemAccess, groupEditProgress, validateGroupEdit, insertGroupItem, editedGroupSummary, reopensGroup, millis, orderGroups, recentGroups, studentStatus, itemMarks, askCountAfterResolve, bookLabel, doneLibrary,
-    summaryFrom, summaryStatus, assignmentSeq, assignedSummary, reportSummary, batchPlan, continuation, shortPlayback, unitName };
+    summaryFrom, summaryStatus, assignmentSeq, assignedSummary, reportSummary, batchPlan, continuation, shortPlayback, unitName,
+    groupGate, assignHeld, releaseCandidate, touchedHeld };
 });

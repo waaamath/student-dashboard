@@ -11,6 +11,8 @@ const Video = (() => {
   let opts, sdkPromise, sdk, authSerial = Promise.resolve(), writesSerial = Promise.resolve(), generation = 0;
   let token, sid, groups = [], events = [], overlay = new Map(), summary = {}, summaryExists = false, asks = [], resolved = [];
   let recent = [], extras = new Map(), extraStops = new Map();
+  // 看完自動接下一組：settings/videoFlow.autoNext。沒有文件、還沒讀到、讀不到都當「關」（和規則一致）。
+  let autoNext = false;
   let unsubs = [], eventUnsub, eventKey = '', status = 'idle', error = '', retryAction;
   let host, flow = null, groupEnd = null, player, playerTicket = 0, busy = false, readyEvents = false;
   let preview = null, ytPromise, shownSig = null, shownPage = null;
@@ -48,7 +50,7 @@ const Video = (() => {
     let s = summary;
     if (s.version === 5) overlay.forEach(e => { s = VideoLogic.reportSummary(s, e); });
     if (extra && s.version === 5) s = VideoLogic.reportSummary(s, extra);
-    return VideoLogic.derive(list, [...merged.values(), ...asks, ...resolved], s);
+    return VideoLogic.derive(list, [...merged.values(), ...asks, ...resolved], s, autoNext);
   }
   function notify() {
     if (host && host.isConnected) render();
@@ -84,6 +86,7 @@ const Video = (() => {
     generation++;
     unsubs.forEach(f => f()); unsubs = [];
     extraStops.forEach(f => f()); extraStops.clear(); extras.clear(); recent = []; summary = {}; summaryExists = false; asks = []; resolved = [];
+    autoNext = false;
     if (eventUnsub) eventUnsub();
     eventUnsub = null; eventKey = ''; readyEvents = false;
     token = null; sid = null; groups = []; events = []; overlay = new Map();
@@ -200,6 +203,8 @@ const Video = (() => {
     if (window.VIDEO_PREVIEW) {
       preview = window.VIDEO_PREVIEW;
       groups = preview.groups; events = preview.events;
+      autoNext = preview.videoFlow?.autoNext === true;
+      if (preview.groupEnd) groupEnd = { groupId: preview.groupEnd };
       readyEvents = true; status = 'ready';
       if (preview.page === 'play' || preview.page === 'report') {
         const g = groups[0]; flow = newFlow(g, g.items[0]); flow.page = preview.page;
@@ -227,6 +232,12 @@ const Video = (() => {
         summary = summaryExists ? snap.data() : {};
         syncGroups(gen); refresh(gen);
       }, listenError));
+      // 開關只影響「老師預排、還沒開放」的組；讀不到（例如規則還沒部署）就當關，不讓整個影片頁失敗。
+      unsubs.push(s.onSnapshot(s.doc(s.db, 'students', sid, 'settings', 'videoFlow'), snap => {
+        if (gen !== generation) return;
+        autoNext = snap.exists() && snap.data().autoNext === true;
+        refresh(gen);
+      }, () => { if (gen === generation) { autoNext = false; refresh(gen); } }));
       for (const [kind, filters] of [['ask', [s.where('type', '==', 'report'), s.where('result', '==', 'ask')]], ['resolve', [s.where('type', '==', 'resolve')]]]) {
         unsubs.push(s.onSnapshot(s.query(s.collection(s.db, 'students', sid, 'events'), ...filters), snap => {
           if (gen !== generation) return;
@@ -308,11 +319,14 @@ const Video = (() => {
   function button(text, click, primary = false) {
     return el('button', { class: primary ? 'primary' : '', text, disabled: busy ? '' : null, on: { click } });
   }
+  // 開關關、下一組是老師預排還沒開放的：組末提醒換成這段，沒有「繼續下一組」。
+  const HELD_END_TEXT = '請先複習這組的重點和講解，老師確認後就會開放下一組。';
   function list(group, d) {
-    return el('ul', { class: 'video-list' }, VideoLogic.itemAccess(group).map((i, n) => {
-      const locked = i.access === 'locked';
+    return el('ul', { class: 'video-list' }, VideoLogic.itemAccess(group, VideoLogic.groupGate(group, autoNext)).map((i, n) => {
+      const locked = i.access === 'locked' || i.access === 'held';
+      const state = i.access === 'held' ? '等老師開放' : i.access === 'done' ? '已完成' : locked ? '尚未解鎖' : '現在這個';
       return el('li', { class: 'video-item-' + i.access },
-        el('button', { text: `${locked ? '🔒 ' : ''}${n + 1}. ${label(i)}・${i.access === 'done' ? '已完成' : locked ? '尚未解鎖' : '現在這個'}${d.pending.some(e => e.gid === i.gid) ? '・待問老師' : ''}`,
+        el('button', { text: `${locked ? '🔒 ' : ''}${n + 1}. ${label(i)}・${state}${d.pending.some(e => e.gid === i.gid) ? '・待問老師' : ''}`,
           'aria-disabled': locked ? 'true' : null, on: { click: () => open(group, i) } }),
         el('small', { text: place(i) }));
     }));
@@ -394,7 +408,7 @@ const Video = (() => {
           el('small', { text: `本組第 ${index} 個・${place(flow.item)}` }),
           plain(preview ? '▶ 播放' : '載入中…', startPlayer, { class: 'primary video-start' }),
           button(flow.review ? '返回已完成清單' : '返回影片任務', () => { leave(); notify(); }),
-          el('small', { class: 'video-build', text: '版本 1205-1' })),
+          el('small', { class: 'video-build', text: '版本 1214-1' })),
         // 控制列疊在影片下緣、不佔高度；約 3 秒沒操作就收起（暫停也收，不遮板書），點一下影片叫回來（見 tapVideo、barPinned）。
         el('div', { class: 'video-bar', on: { pointerdown: () => scheduleBarHide() } },
           plain('▶', () => { scheduleBarHide(); togglePlayer(); }, { class: 'video-toggle', 'aria-label': '暫停或播放' }),
@@ -418,23 +432,27 @@ const Video = (() => {
       else if (!groups.length) nodes.push(el('h2', { text: '目前沒有影片任務' }));
       else if (groupEnd && d.current) {
         // 組末提醒：只在剛看完一組的當下出現，不寫資料；學生自己按「繼續下一組」。
-        nodes.push(el('h2', { text: '這組看完了！' }), el('p', { class: 'video-group-end', text: GROUP_END_TEXT }),
-          button('繼續下一組', () => {
-            const cur = state().current; groupEnd = null;
-            const nxt = cur && cur.status === 'assigned' && cur.items.find(i => !i.done);
-            if (nxt) open(cur, nxt); else notify();
-          }, true),
-          button('返回影片任務', () => { groupEnd = null; notify(); }));
+        // 開關關、下一組還沒開放（d.held）：換成等老師開放的文字、只有返回；老師開放後摘要／組的監聽
+        // 重畫時自動變回有「繼續下一組」的提醒。
+        nodes.push(el('h2', { text: '這組看完了！' }), el('p', { class: 'video-group-end', text: d.held ? HELD_END_TEXT : GROUP_END_TEXT }));
+        if (!d.held) nodes.push(button('繼續下一組', () => {
+          const cur = state().current; groupEnd = null;
+          const nxt = cur && cur.status === 'assigned' && cur.items.find(i => !i.done);
+          if (nxt) open(cur, nxt); else notify();
+        }, true));
+        nodes.push(button('返回影片任務', () => { groupEnd = null; notify(); }));
         place_(nodes, 'group-end');
         immersive(false);
         return;
       } else if (!d.current) {
         nodes.push(el('h2', { text: g ? '這組完成了，等老師安排下一組' : '等待老師安排' }));
         if (groupEnd && g) nodes.push(el('p', { class: 'video-group-end', text: GROUP_END_TEXT }));
+      } else if (d.held) {
+        nodes.push(el('h2', { text: d.lastCompleted ? '這組完成了，等老師開放下一組' : '等老師開放這組' }));
       }
       if (g) {
-        nodes.push(el('p', { class: 'video-progress', text: `這組進度 ${g.doneCount}/${g.items.length}` }));
-        if (d.current) nodes.push(button('繼續', () => open(g, g.items.find(i => !i.done)), true));
+        nodes.push(el('p', { class: 'video-progress', text: d.held ? `🔒 下一組等老師開放（共 ${g.items.length} 個）` : `這組進度 ${g.doneCount}/${g.items.length}` }));
+        if (d.current && !d.held) nodes.push(button('繼續', () => open(g, g.items.find(i => !i.done)), true));
         nodes.push(list(g, d));
       }
       if (groups.length && (preview || summary.version === 5)) nodes.push(button('已完成清單 ›', openLibrary));
@@ -720,8 +738,9 @@ const Video = (() => {
   async function open(group, item, review = false) {
     // Re-read current progress: an old DOM callback must not bypass the lock.
     const latest = state().groups.find(g => g.id === group.id);
-    const target = latest && VideoLogic.itemAccess(latest).find(i => i.gid === item.gid);
-    if (busy || latest?.status !== 'assigned' || !target || target.access === 'locked') return;
+    const target = latest && VideoLogic.itemAccess(latest, VideoLogic.groupGate(latest, autoNext)).find(i => i.gid === item.gid);
+    // held：開關關、老師還沒開放這組（規則也會拒絕 start），任何入口（含已完成清單、待問）都不開。
+    if (busy || latest?.status !== 'assigned' || !target || target.access === 'locked' || target.access === 'held') return;
     // 從已完成清單重看只開已完成的積木，不能當成跳過鎖的入口。
     if (review && target.access !== 'done') return;
     group = latest; item = target;

@@ -121,6 +121,8 @@ select { width: 100%; background: #f8faf8; border: 1px solid #d7e2d9; padding: 9
 .students .student-card { min-width: 0; flex: 1; }
 .students .student-heading strong { white-space: normal; }
 .badge.variant { background: #e8eef9; color: #2f4f8f; }
+/* 看完自動接下一組：預排組等老師開放（2026-12-14） */
+.badge.held { background: #fff4dc; color: #8a5a00; }
 .variant-count { font-size: 12px; color: #2f4f8f; margin: -10px 0 10px; }
 .badge.practice { background: #f3ecfa; color: #5b3a86; white-space: normal; }
 .quiz-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -8px 0 16px; padding: 10px 12px; border-radius: 8px; background: #f4f7f5; font-size: 13px; }
