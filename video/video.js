@@ -320,7 +320,7 @@ const Video = (() => {
     return el('button', { class: primary ? 'primary' : '', text, disabled: busy ? '' : null, on: { click } });
   }
   // 開關關、下一組是老師預排還沒開放的：組末提醒換成這段，沒有「繼續下一組」。
-  const HELD_END_TEXT = '請先複習這組的重點和講解，老師確認後就會開放下一組。';
+  const HELD_END_TEXT = '請先複習這組的重點跟講解，複習好了自己確認沒有問題後，跟老師通知一聲，老師確認後就會開放下一組。';
   function list(group, d) {
     return el('ul', { class: 'video-list' }, VideoLogic.itemAccess(group, VideoLogic.groupGate(group, autoNext)).map((i, n) => {
       const locked = i.access === 'locked' || i.access === 'held';
@@ -408,7 +408,7 @@ const Video = (() => {
           el('small', { text: `本組第 ${index} 個・${place(flow.item)}` }),
           plain(preview ? '▶ 播放' : '載入中…', startPlayer, { class: 'primary video-start' }),
           button(flow.review ? '返回已完成清單' : '返回影片任務', () => { leave(); notify(); }),
-          el('small', { class: 'video-build', text: '版本 1214-1' })),
+          el('small', { class: 'video-build', text: '版本 1214-2' })),
         // 控制列疊在影片下緣、不佔高度；約 3 秒沒操作就收起（暫停也收，不遮板書），點一下影片叫回來（見 tapVideo、barPinned）。
         el('div', { class: 'video-bar', on: { pointerdown: () => scheduleBarHide() } },
           plain('▶', () => { scheduleBarHide(); togglePlayer(); }, { class: 'video-toggle', 'aria-label': '暫停或播放' }),
