@@ -25,10 +25,6 @@ dialog::backdrop { background: #17382b66; }
 dialog p, dialog input { margin: 16px 0; }
 dialog button { margin: 6px 6px 0 0; }
 dialog input { font: inherit; padding: 10px; width: 100%; }
-.dialog-before { margin-top: 18px; padding-top: 14px; border-top: 1px solid #e1e9e4; }
-.dialog-before label { display: block; font-weight: 600; margin-bottom: 6px; }
-.dialog-before select { font: inherit; padding: 8px; max-width: 100%; margin-right: 6px; }
-.dialog-before p { margin: 10px 0 0; }
 .batch-list { padding-left: 22px; max-height: 50vh; overflow: auto; }
 .batch-list li { padding: 12px 0; }
 .batch-list p { margin: 7px 0; }
@@ -102,6 +98,15 @@ select { width: 100%; background: #f8faf8; border: 1px solid #d7e2d9; padding: 9
 .draft-list li.dragging { opacity: .4; }
 .draft-list li.drop-before { box-shadow: 0 -3px 0 #1f6b4f; }
 .draft-list li.drop-after { box-shadow: 0 3px 0 #1f6b4f; }
+/* 任務組清單（2026-12-20）：上段歷史、下段排隊與進行中；排隊段的卡片左邊有拖曳把手。 */
+.group-section { margin: 18px 0 8px; font-size: 14px; color: #4d5d54; }
+.group-queue { list-style: none; padding: 0; margin: 0; }
+.group-queue li.queue-item { position: relative; }
+.group-queue li.queue-item.can-drag { padding-left: 30px; }
+.group-queue li.queue-item .drag-handle { bottom: 14px; }
+.group-queue li.dragging { opacity: .4; }
+.group-queue li.drop-before { box-shadow: 0 -3px 0 #1f6b4f; }
+.group-queue li.drop-after { box-shadow: 0 3px 0 #1f6b4f; }
 .sort-draft { font-size: 12px; padding: 5px 10px; margin: 0 0 8px; }
 .draft-list li .reorder { position: relative; }
 .reorder .card-menu-button { border: 0; background: none; font-size: 20px; line-height: 1; padding: 4px 10px; border-radius: 50%; color: #4c5f54; }

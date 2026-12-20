@@ -448,10 +448,13 @@ const Video = (() => {
         nodes.push(el('h2', { text: g ? '這組完成了，等老師安排下一組' : '等待老師安排' }));
         if (groupEnd && g) nodes.push(el('p', { class: 'video-group-end', text: GROUP_END_TEXT }));
       } else if (d.held) {
-        nodes.push(el('h2', { text: d.lastCompleted ? '這組完成了，等老師開放下一組' : '等老師開放這組' }));
+        // 老師把看到一半的組鎖回去、或把鎖著的組拖到最前面時，學生有未完成組開始看過：不說「這組完成了」。
+        const touched = summary.version === 5 && VideoLogic.touchedQueue(summary);
+        nodes.push(el('h2', { text: d.lastCompleted && !touched ? '這組完成了，等老師開放下一組' : '等老師開放這組' }));
       }
       if (g) {
-        nodes.push(el('p', { class: 'video-progress', text: d.held ? `🔒 下一組等老師開放（共 ${g.items.length} 個）` : `這組進度 ${g.doneCount}/${g.items.length}` }));
+        nodes.push(el('p', { class: 'video-progress', text: !d.held ? `這組進度 ${g.doneCount}/${g.items.length}`
+          : g.doneCount ? `🔒 這組等老師開放（進度 ${g.doneCount}/${g.items.length}）` : `🔒 下一組等老師開放（共 ${g.items.length} 個）` }));
         if (d.current && !d.held) nodes.push(button('繼續', () => open(g, g.items.find(i => !i.done)), true));
         nodes.push(list(g, d));
       }

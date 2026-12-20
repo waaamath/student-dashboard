@@ -94,9 +94,9 @@
   // 看完自動接下一組（2026-12-14）：老師預排（append）時寫 held: true；學生的開關 autoNext 不是 true
   // （沒有設定文件也算關）時，這組要等老師按「開放這組」（held: false）才能看。規則 start 時同樣判斷。
   const groupGate = (group, autoNext) => group && group.held === true && autoNext !== true ? 'held' : 'open';
-  // 學生還有沒看完的組、新組排在後面或插在某個排隊組之前（before，2026-12-20 老師決定一律鎖）時才 held；
-  // 沒有目前組（直接指派）、插在最前面、取代都是老師當下要學生看的。
-  const assignHeld = (summary, mode) => (mode === 'append' || mode === 'before') && !!summaryStatus(summary).current;
+  // 學生還有沒看完的組、新組排在後面（append）時才 held；沒有目前組（直接指派）、取代都是老師當下要學生看的。
+  // 2026-12-20 起指派只有排在後面與取代；要往前由老師在任務組清單拖曳（moveSeq），held 另用「鎖上／開放這組」切換。
+  const assignHeld = (summary, mode) => mode === 'append' && !!summaryStatus(summary).current;
   // Input is one derived group's progress. Completed items stay replayable even
   // when a teacher inserts an unfinished item before them. A held group locks every
   // item (rules reject any start in it, replays included) until the teacher releases it.
@@ -211,13 +211,16 @@
       position: current ? current.gids.findIndex(gid => !current.doneGids.includes(gid)) + 1 : 0,
       askCount: s.askCount || 0, watchingGid: age >= 0 && age < 600000 ? s.watchingGid : null };
   }
-  // 老師頁左欄「看完了、等開放」要讀哪一組：開關不是開、摘要的目前組還沒開始看（沒有事件、沒有完成的積木）。
-  // 只回傳組 ID，是否 held 由老師頁讀那一份組文件決定（held 不進摘要）。開始看過的組不在這裡標記。
+  // 老師頁左欄「等開放」要讀哪一組：開關不是開時，摘要的目前組（不管開始看了沒）。只回傳組 ID，是否 held 由老師頁
+  // 讀那一份組文件決定（held 不進摘要），每位學生最多一份。2026-12-20 起老師可以把看到一半的組鎖回去，所以開始看過
+  // 的目前組也要聽；文字由 touchedQueue 決定（開始看過＝「等老師開放」，沒有＝「看完了、等開放」）。唯一呼叫端是老師頁左欄與預覽。
   function releaseCandidate(summary, autoNext) {
     if (autoNext === true) return null;
-    const current = summaryStatus(summary).current;
-    return current && !current.started && !current.doneGids.length ? current.id : null;
+    return summaryStatus(summary).current?.id || null;
   }
+  // 等老師開放時的說法：沒有任何未完成組開始看過＝看完上一組、輪到鎖著的組（「看完了」）；目前組自己或別的
+  // 未完成組已經開始看（老師把看到一半的組鎖回去、把鎖著的組拖到最前面）＝只說「等老師開放」，不說看完了。
+  const touchedQueue = summary => (summary?.activeGroups || []).some(g => g.started || (g.doneGids || []).length > 0);
   // 老師把開關切到「關」時要一起開放的組：held 的指派中組，學生已經動過（v5 摘要裡不在 activeGroups＝已看完，
   // 或那筆 started／doneGids 有東西）。還沒開始看的預排組不算。摘要不是 v5 時一律不算（判斷不了，維持 held）。
   function touchedHeld(group, summary) {
@@ -225,26 +228,51 @@
     const active = (summary.activeGroups || []).find(g => g.id === group.id);
     return !active || !!active.started || (active.doneGids || []).length > 0;
   }
-  // before：插在排隊組 beforeId 之前。lowerSeq＝老師頁在交易內查到、seq 嚴格小於目標的最近一組（不分狀態，
-  // 已完成、已收回也算），新 seq 取兩者正中間；目標要是最新摘要裡的未完成組、不能是目前組（呼叫端先擋）。
-  function assignmentSeq(summary, mode, opts = {}) {
+  // append＝maxSeq+1（沒有目前組時也是）；replace＝沿用目前組的 seq（同一交易收回舊組）。
+  function assignmentSeq(summary, mode) {
     const current = summaryStatus(summary).current;
-    if (mode === 'before') {
-      const target = current && summary.activeGroups.find(g => g.id === opts.beforeId);
-      // 防禦同號：目標要排在目前組之後（seq 嚴格較大），否則視為目標已變動。
-      if (!target || target.id === current.id || !(target.seq > current.seq)) throw new Error('before target changed');
-      const lower = opts.lowerSeq, seq = lower + (target.seq - lower) / 2;
-      if (typeof lower !== 'number' || !Number.isFinite(seq) || !(seq > lower && seq < target.seq)) throw new Error('sequence exhausted');
-      return seq;
-    }
     if (!current || mode === 'append') return summary.maxSeq + 1;
     if (mode === 'replace') return current.seq;
-    if (mode === 'front') {
-      const base = Math.min(current.seq, summary.minSeq ?? current.seq), seq = base - 0.5;
-      if (!Number.isFinite(seq) || seq >= base) throw new Error('sequence exhausted');
+    throw new Error('unknown assignment mode');
+  }
+  // 任務組拖曳排序（2026-12-20）：摘要 activeGroups 裡所有未完成組（含目前組、已開始看的、held 的）都能拖，
+  // 也都能當放置目標；已完成、已收回不在 activeGroups，不能拖也不是目標。只改被拖那組的 seq，held 不動。
+  const queueIds = summary => orderGroups(summary?.activeGroups || []).map(g => g.id);
+  const movableGroup = (summary, id) => summary?.version === 5 && (summary.activeGroups || []).some(g => g.id === id);
+  // 一次拖曳＝把 moveId 放到 beforeId 之前（null＝移到最後）。回傳拖曳前後的 id 順序、是否沒變、拖完的目前組。
+  // 被拖的組或目標不在未完成組裡丟 move target changed（不默默改放別處）。
+  function moveOrder(summary, moveId, beforeId = null) {
+    const ids = queueIds(summary);
+    if (!movableGroup(summary, moveId) || (beforeId != null && !ids.includes(beforeId))) throw new Error('move target changed');
+    const rest = ids.filter(id => id !== moveId);
+    const at = beforeId === moveId ? ids.indexOf(moveId) : beforeId == null ? rest.length : rest.indexOf(beforeId);
+    const after = [...rest.slice(0, at), moveId, ...rest.slice(at)];
+    return { before: ids, after, noop: after.every((id, n) => id === ids[n]), currentId: after[0], oldCurrentId: ids[0] };
+  }
+  // 新 seq：拖到 T 之前＝下界與 T.seq 的正中間；下界＝老師頁在交易內查到、seq 嚴格小於 T 的最近一組
+  // （不分狀態，已完成、已收回也算；跳過被拖的組本身），查不到要明確傳 null＝T.seq−1（undefined 視為不合法）。移到最後＝maxSeq+1。
+  // 不是有限數或不嚴格在中間丟 sequence exhausted；不重新編號。
+  function moveSeq(summary, moveId, beforeId = null, lowerSeq) {
+    if (beforeId == null) {
+      const seq = summary.maxSeq + 1;
+      if (!Number.isFinite(seq) || !(seq > summary.maxSeq)) throw new Error('sequence exhausted');
       return seq;
     }
-    throw new Error('unknown assignment mode');
+    const target = (summary.activeGroups || []).find(g => g.id === beforeId);
+    if (!target || target.id === moveId) throw new Error('move target changed');
+    if (lowerSeq === null) {
+      const seq = target.seq - 1;
+      if (!Number.isFinite(seq) || !(seq < target.seq)) throw new Error('sequence exhausted');
+      return seq;
+    }
+    const seq = lowerSeq + (target.seq - lowerSeq) / 2;
+    if (typeof lowerSeq !== 'number' || !Number.isFinite(seq) || !(seq > lowerSeq && seq < target.seq)) throw new Error('sequence exhausted');
+    return seq;
+  }
+  // 摘要只改被拖那組的 seq 與 minSeq／maxSeq；其他欄位（doneGids、started、lastAssignedGroupId…）不動。
+  function movedSummary(summary, moveId, seq) {
+    return { ...summary, activeGroups: summary.activeGroups.map(g => g.id === moveId ? { ...g, seq } : g),
+      maxSeq: Math.max(summary.maxSeq, seq), minSeq: summary.minSeq == null ? seq : Math.min(summary.minSeq, seq) };
   }
   function assignedSummary(summary, group) {
     return { ...summary, maxSeq: Math.max(summary.maxSeq, group.seq), minSeq: summary.minSeq == null ? group.seq : Math.min(summary.minSeq, group.seq), lastAssignedGroupId: group.id,
@@ -337,5 +365,5 @@
   }
   return { derive, itemAccess, groupEditProgress, validateGroupEdit, insertGroupItem, editedGroupSummary, reopensGroup, millis, orderGroups, recentGroups, studentStatus, itemMarks, askCountAfterResolve, bookLabel, doneLibrary,
     summaryFrom, summaryStatus, assignmentSeq, assignedSummary, reportSummary, batchPlan, continuation, shortPlayback, unitName,
-    groupGate, assignHeld, releaseCandidate, touchedHeld };
+    groupGate, assignHeld, releaseCandidate, touchedHeld, touchedQueue, queueIds, movableGroup, moveOrder, moveSeq, movedSummary };
 });
