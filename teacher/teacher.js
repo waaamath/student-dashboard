@@ -625,6 +625,24 @@
         return { ...s.data(), id: d.id };
       }));
     }
+    // 插在某組之前：下界＝seq 嚴格小於目標的最近一組，不分狀態（已完成、已收回也算，避免和夾在中間的組同號）。
+    // 交易不收查詢：每次嘗試都重查一次，再用 tx.get 登記那份文件；併發的指派都會寫摘要，衝突時整個重試、重查下界。
+    async function lowerGroupSeq(tx, sid, seq) {
+      const snap = await sdk.getDocsFromServer(sdk.query(collectionRef(sid, 'groups'), sdk.where('seq', '<', seq), sdk.orderBy('seq', 'desc'), sdk.limit(1)));
+      const d = snap.docs[0];
+      if (!d) throw new Error('lower group missing');
+      const s = await tx.get(sdk.doc(collectionRef(sid, 'groups'), d.id));
+      if (!s.exists() || typeof s.data().seq !== 'number' || !(s.data().seq < seq)) throw new Error('lower group missing');
+      return s.data().seq;
+    }
+    // 對話框「插在選的這組之前」的選項：目前組以外的未完成組（依 seq）。有任何一組文件還沒載入、或沒有排隊組時回傳 null（整列不顯示）。
+    function beforeChoices(r = rec()) {
+      if (!r || r.summary?.version !== 5) return null;
+      const active = logic.orderGroups(r.summary.activeGroups || []);
+      if (active.length < 2) return null;
+      const groups = active.map(a => r.groups?.find(g => g.id === a.id && g.items?.length));
+      return groups.every(Boolean) ? groups : null;
+    }
     async function readSummary(tx, sid) {
       const snap = await tx.get(studentRef(sid));
       if (snap.exists() && snap.data().version === 5) return snap.data();
@@ -656,8 +674,15 @@
         modal = { type: 'assignment', currentId: current.id, remaining: current.gids.length - current.doneGids.length };
         render(); return;
       }
+      let beforeId = null, beforeName = null;
+      if (!pendingAssign && mode === 'before') {
+        // 不默默換目標：老師選的那組不在排隊中了就請老師重選。
+        const target = beforeChoices()?.slice(1).find(g => g.id === modal?.beforeId);
+        if (!target) { modal = null; message = '目標已變動，請重新選位置。'; render(); return; }
+        beforeId = target.id; beforeName = groupName(target);
+      }
       if (!pendingAssign) pendingAssign = { sid: selected, items: draft.map(i => ({ ...i })),
-        unlockedGids: [...unlocked],
+        unlockedGids: [...unlocked], beforeId, beforeName,
         mode: mode || 'append', currentId: modal?.currentId || logic.summaryStatus(rec().summary).current?.id || null,
         ref: sdk.doc(collectionRef(selected, 'groups')), auto: wantsAuto(selected) };
       const op = pendingAssign, gen = generation;
@@ -668,14 +693,21 @@
         const result = await writeAssignment(op, gen);
         if (gen !== generation) return;
         pendingAssign = null; draft = []; unlocked.clear(); auto.skip = false;
-        message = `已指派新的一組，共 ${result.items.length} 個積木。${op.autoQueued ? '幾分鐘內會自動出類題並存成 Classroom 草稿。' : ''}`
+        message = op.mode === 'before'
+          ? `已把新的一組插在${op.beforeName}之前，共 ${result.items.length} 個積木。${op.autoQueued ? '幾分鐘內會自動出類題並存成 Classroom 草稿。' : ''}`
+            + (result.held === true && !autoNextOf(op.sid) ? '輪到它時要按「開放這組」學生才能看。' : '')
+            + '之後按「接續上一組」會從這次插入的這組往下接。'
+          : `已指派新的一組，共 ${result.items.length} 個積木。${op.autoQueued ? '幾分鐘內會自動出類題並存成 Classroom 草稿。' : ''}`
           + (result.held === true && !autoNextOf(op.sid) ? '這組排在後面，學生看完目前這組後要按「開放這組」才能看。' : '');
       } catch (e) {
         if (gen !== generation) return;
         if (e.missingItem) {
           pendingAssign = null;
           message = `${place(e.missingItem)}・${label(e.missingItem)}（積木 ${e.missingItem.gid}）缺少影片，整組尚未指派。請移除這個積木，或補齊影片後再按指派。`;
-        } else if (e.changed) { pendingAssign = null; message = '目前組或已懂狀態已變動，請重新確認指派方式與積木鎖定。'; }
+        } else if (e.changed) {
+          pendingAssign = null;
+          message = op.mode === 'before' && e.beforeTarget ? '目標已變動，請重新選位置。' : '目前組或已懂狀態已變動，請重新確認指派方式與積木鎖定。';
+        } else if (op.mode === 'before' && e.message === 'sequence exhausted') { pendingAssign = null; message = '位置太擠，請改用排在後面。'; }
         else fail(() => assign());
       } finally { if (gen === generation) { busy = false; render(); } }
     }
@@ -686,7 +718,13 @@
           if (existing.exists()) return existing.data();
           let summary = await readSummary(tx, op.sid);
           const current = logic.summaryStatus(summary).current;
-          if (op.mode !== 'append' && current?.id !== op.currentId) { const e = new Error('changed'); e.changed = true; throw e; }
+          if (op.mode !== 'append' && current?.id !== op.currentId) { const e = new Error('changed'); e.changed = true; e.beforeTarget = op.mode === 'before'; throw e; }
+          // 插在某組之前：目標要仍是最新摘要裡的未完成組，而且不是目前組（變成目前組時 held 結果不同，不默默改走插在最前面）。
+          if (op.mode === 'before') {
+            const target = summary.activeGroups.find(g => g.id === op.beforeId);
+            if (!current || !target || target.id === current.id || !(target.seq > current.seq)) { const e = new Error('target changed'); e.changed = true; e.beforeTarget = true; throw e; }
+            op.lowerSeq = await lowerGroupSeq(tx, op.sid, target.seq);
+          }
           let oldRef, old;
           if (op.mode === 'replace' && current) {
             oldRef = sdk.doc(collectionRef(op.sid, 'groups'), current.id); old = await tx.get(oldRef);
@@ -724,7 +762,7 @@
           live(gen);
           // 看完自動接下一組：學生還有沒看完的組、這組排在後面（預排）才寫 held；學生開關開時規則與學生頁都忽略它。
           op.held = logic.assignHeld(summary, op.mode);
-          const group = { seq: logic.assignmentSeq(summary, op.mode), status: 'assigned', items,
+          const group = { seq: logic.assignmentSeq(summary, op.mode, { beforeId: op.beforeId, lowerSeq: op.lowerSeq }), status: 'assigned', items,
             gids: items.map(i => i.gid), createdAt: sdk.serverTimestamp(), ...(op.held ? { held: true } : {}) };
           if (oldRef) {
             tx.update(oldRef, { status: 'recalled' });
@@ -1689,6 +1727,28 @@
           return row;
         }))));
     }
+    // 三選一對話框的第四列：插在選的排隊組之前（一律 held）。畫面不顯示組號，用第一個積木、卷號、狀態、積木數指出是哪一組。
+    function beforeRow(m) {
+      const choices = beforeChoices();
+      if (!choices) return null;
+      const queued = choices.slice(1), r = rec(), off = !autoNextOf(r.videoId);
+      // 開對話框時預設第一個排隊組；之後老師選的組不見了（收回、看完）不改選別組，顯示請重選。
+      if (m.beforeId == null) m.beforeId = queued[0].id;
+      const index = choices.findIndex(g => g.id === m.beforeId), gone = index < 1, first = g => label(g.items[0]);
+      const optionText = g => {
+        const papers = Array.isArray(g.practice?.papers) ? g.practice.papers.filter(p => p && typeof p.paperId === 'string') : [];
+        return [first(g), papers.length ? `卷號 ${papers.at(-1).paperId}` : null,
+          logic.groupGate(g, autoNextOf(r.videoId)) === 'held' ? '排隊中・等老師開放' : '排隊中', `${g.items.length} 個積木`].filter(Boolean).join('・');
+      };
+      return el('div', { class: 'dialog-before' },
+        el('label', { for: 'dialog-before-target', text: '插在排隊中的某組之前：' }),
+        el('select', { id: 'dialog-before-target', value: m.beforeId, on: { change: e => { m.beforeId = e.target.value; render(); } } },
+          gone ? el('option', { value: '', selected: true, disabled: true, text: '原本選的組已變動，請重新選' }) : null,
+          queued.map(g => el('option', { value: g.id, selected: g.id === m.beforeId, text: optionText(g) }))),
+        button('插在選的這組之前', () => assign('before'), { id: 'dialog-before' }),
+        el('p', { class: 'muted', id: 'dialog-before-preview',
+          text: gone ? '目標已變動，請重新選位置。' : `會排在「${first(choices[index - 1])}」這組之後、「${first(choices[index])}」這組之前${off ? '；輪到它時要按「開放這組」' : ''}。` }));
+    }
     function dialog() {
       if (!modal) return null;
       const m = modal;
@@ -1697,7 +1757,8 @@
         m.type === 'quiz' ? [el('p', { text: `這次累積 ${m.count} 題，按確定後從 0 重新算（不能復原）。不會自動出卷，出卷仍在選題工具。` }),
           button('確定', () => { if (selected === m.sid) quizAction('quiz', true); else cancelDialog(); }, { id: 'dialog-quiz', class: 'primary' })] :
         m.type === 'assignment' ? [el('p', { text: `立刻取代目前這組：剩下 ${m.remaining} 個未看的積木會收回。已回報的紀錄會保留。` }),
-          button('排在後面', () => assign('append'), { id: 'dialog-append' }), button('插在最前面', () => assign('front'), { id: 'dialog-front' }), button('立刻取代目前這組', () => assign('replace'), { id: 'dialog-replace' })]
+          button('排在後面', () => assign('append'), { id: 'dialog-append' }), button('插在最前面', () => assign('front'), { id: 'dialog-front' }), button('立刻取代目前這組', () => assign('replace'), { id: 'dialog-replace' }),
+          beforeRow(m)]
           : m.type === 'batch' ? [el('p', { text: '每位學生各自排到最後；沒有剩餘積木的學生不建立組。' }),
             el('ul', { class: 'batch-list' }, batch.map(o => el('li', null, el('strong', { text: o.name }),
               el('p', { text: o.result === 'success' ? '已成功，這次不會重複指派' : o.items.length ? `收到：${o.items.map(i => `${place(i)}・${label(i)}`).join('、')}` : '沒有剩餘積木，不建立組' }),

@@ -94,8 +94,9 @@
   // 看完自動接下一組（2026-12-14）：老師預排（append）時寫 held: true；學生的開關 autoNext 不是 true
   // （沒有設定文件也算關）時，這組要等老師按「開放這組」（held: false）才能看。規則 start 時同樣判斷。
   const groupGate = (group, autoNext) => group && group.held === true && autoNext !== true ? 'held' : 'open';
-  // 學生還有沒看完的組、新組排在後面時才 held；沒有目前組（直接指派）、插隊、取代都是老師當下要學生看的。
-  const assignHeld = (summary, mode) => mode === 'append' && !!summaryStatus(summary).current;
+  // 學生還有沒看完的組、新組排在後面或插在某個排隊組之前（before，2026-12-20 老師決定一律鎖）時才 held；
+  // 沒有目前組（直接指派）、插在最前面、取代都是老師當下要學生看的。
+  const assignHeld = (summary, mode) => (mode === 'append' || mode === 'before') && !!summaryStatus(summary).current;
   // Input is one derived group's progress. Completed items stay replayable even
   // when a teacher inserts an unfinished item before them. A held group locks every
   // item (rules reject any start in it, replays included) until the teacher releases it.
@@ -224,8 +225,18 @@
     const active = (summary.activeGroups || []).find(g => g.id === group.id);
     return !active || !!active.started || (active.doneGids || []).length > 0;
   }
-  function assignmentSeq(summary, mode) {
+  // before：插在排隊組 beforeId 之前。lowerSeq＝老師頁在交易內查到、seq 嚴格小於目標的最近一組（不分狀態，
+  // 已完成、已收回也算），新 seq 取兩者正中間；目標要是最新摘要裡的未完成組、不能是目前組（呼叫端先擋）。
+  function assignmentSeq(summary, mode, opts = {}) {
     const current = summaryStatus(summary).current;
+    if (mode === 'before') {
+      const target = current && summary.activeGroups.find(g => g.id === opts.beforeId);
+      // 防禦同號：目標要排在目前組之後（seq 嚴格較大），否則視為目標已變動。
+      if (!target || target.id === current.id || !(target.seq > current.seq)) throw new Error('before target changed');
+      const lower = opts.lowerSeq, seq = lower + (target.seq - lower) / 2;
+      if (typeof lower !== 'number' || !Number.isFinite(seq) || !(seq > lower && seq < target.seq)) throw new Error('sequence exhausted');
+      return seq;
+    }
     if (!current || mode === 'append') return summary.maxSeq + 1;
     if (mode === 'replace') return current.seq;
     if (mode === 'front') {

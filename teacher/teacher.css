@@ -25,6 +25,10 @@ dialog::backdrop { background: #17382b66; }
 dialog p, dialog input { margin: 16px 0; }
 dialog button { margin: 6px 6px 0 0; }
 dialog input { font: inherit; padding: 10px; width: 100%; }
+.dialog-before { margin-top: 18px; padding-top: 14px; border-top: 1px solid #e1e9e4; }
+.dialog-before label { display: block; font-weight: 600; margin-bottom: 6px; }
+.dialog-before select { font: inherit; padding: 8px; max-width: 100%; margin-right: 6px; }
+.dialog-before p { margin: 10px 0 0; }
 .batch-list { padding-left: 22px; max-height: 50vh; overflow: auto; }
 .batch-list li { padding: 12px 0; }
 .batch-list p { margin: 7px 0; }
