@@ -79,7 +79,54 @@
     return token;
   }
 
-  const Logic = { isSchoolEmail, levelOf, visibleFields, payload, missing, bindTokenFromHash, bindLink, consumeBindToken, GRADES };
+  // 團班、家教各一個網址（?class=group／?class=tutor），畫面只出現自己那一類的說明。
+  // 只影響文字，不送給收件程式；類別仍由老師確認建檔時選。
+  function trackFromSearch(search) {
+    const m = /[?&]class=(group|tutor)(?:&|$)/.exec(String(search || ''));
+    return m ? m[1] : '';
+  }
+
+  function trackSearch(search, track) {
+    const rest = String(search || '').replace(/^\?/, '').split('&').filter((p) => p && !/^class=/.test(p));
+    return '?' + rest.concat('class=' + track).join('&');
+  }
+
+  const TRACK_NAMES = { group: '團班', tutor: '家教' };
+
+  // 送出（或綁定）後的下一步。沒有類別（舊的綁定連結）時用中性說法。
+  function nextStepTexts(track) {
+    const join = {
+      group: '掃老師給的第二個 QR 碼加入 Classroom，要用在這裡登入的同一個帳號。',
+      tutor: '等老師開好你的 Classroom 課程，再用在這裡登入的同一個帳號，照老師給的連結加入。',
+    }[track] || '照老師給你的方式加入 Classroom，要用在這裡登入的同一個帳號。';
+    return [join, '老師確認資料後，會幫你開通學習進度頁。'];
+  }
+
+  // 登入前的說明：[標題, 是否編號, 各項]。
+  function guideSections(track) {
+    return [
+      ['先準備', false, [
+        '你自己的 Google 帳號和密碼，建議用個人 Gmail。學校帳號有時加不進 Classroom。',
+        '不要用爸媽或同學的帳號。之後上 Classroom、看學習進度，都用這個帳號。',
+      ]],
+      ['怎麼填', true, [
+        '按最下面的 Google 登入按鈕，選你自己的帳號。',
+        '看「目前登入」是不是你的帳號；不是就按「換帳號」。',
+        '填姓名（真實全名），選年級和學校。找不到學校就選「其他」，自己打校名。',
+        '如果有問數A、數B或科別，照學校的課選；不知道就選「不確定」。',
+        '按「送出」，看到「已送出！」才算完成。',
+      ]],
+      ['送出之後', true, nextStepTexts(track)],
+      ['遇到問題', false, [
+        '從 LINE 打開後不能登入：改用 Chrome 或 Safari 開這個網址。',
+        '填錯了：老師確認前，用同一個帳號、同一個姓名再填一次，就會更新。姓名填錯請告訴老師。',
+        '沒有 Google 帳號或忘記密碼：先告訴老師。',
+      ]],
+    ];
+  }
+
+  const Logic = { isSchoolEmail, levelOf, visibleFields, payload, missing, bindTokenFromHash, bindLink, consumeBindToken, GRADES,
+    trackFromSearch, trackSearch, nextStepTexts, guideSections };
   if (typeof module !== 'undefined' && module.exports) { module.exports = Logic; return; }
   if (typeof window !== 'undefined') window.JoinLogic = Logic;
   if (typeof document === 'undefined') return;
@@ -87,7 +134,7 @@
   /* ---------- 畫面 ---------- */
 
   const root = document.getElementById('app');
-  const state = { idToken: null, info: null, bindToken: consumeBindToken(window), schoolOk: false, form: {}, busy: false };
+  const state = { idToken: null, info: null, bindToken: consumeBindToken(window), track: trackFromSearch(window.location.search), schoolOk: false, form: {}, busy: false };
 
   function el(tag, props, ...children) {
     const node = document.createElement(tag);
@@ -121,15 +168,37 @@
 
   function configured() { return !!(window.JOIN_PREVIEW || (CLIENT_ID && API_URL)); }
 
+  function pageTitle() { return (TRACK_NAMES[state.track] || '') + '新生資料'; }
+
+  // 網址沒帶類別（先前發出去的連結、QR 碼）：先選一次，再進各自的頁面。
+  function showChooser() {
+    show(el('section', { class: 'card' },
+      el('h1', { text: '新生資料' }),
+      el('p', { text: '你上的是哪一種課？不確定就先問老師。' }),
+      el('div', { class: 'tracks' }, Object.keys(TRACK_NAMES).map((t) =>
+        el('a', { class: 'track', href: trackSearch(window.location.search, t), text: TRACK_NAMES[t] })))));
+  }
+
+  function guide() {
+    return el('div', { class: 'guide' },
+      el('p', { text: '這個表單用來建立你的上課資料。請先看完說明，再按最下面的按鈕登入。' }),
+      guideSections(state.track).map(([title, ordered, items]) => [
+        el('h2', { text: title }),
+        el(ordered ? 'ol' : 'ul', {}, items.map((text) => el('li', { text }))),
+      ]).flat());
+  }
+
   function showLogin(note) {
     state.idToken = null; state.info = null; state.schoolOk = false;
     const box = el('div', { class: 'signin' });
+    // 換帳號或登入失敗回到這裡時（有 note）只留短說明，不用再捲過整份。
+    const full = !state.bindToken && !note;
     show(el('section', { class: 'card' },
-      el('h1', { text: state.bindToken ? '綁定你的帳號' : '新生資料' }),
-      state.bindToken
-        ? el('p', { text: '老師幫你填好資料了。請用你之後要上 Classroom 的 Google 帳號登入，把帳號綁到這筆資料。' })
-        : el('p', { text: '請用你之後要上 Classroom 的 Google 帳號登入。這個帳號也是之後看學習進度的帳號。' }),
-      el('p', { class: 'hint', text: '建議用個人 Gmail；學校帳號有時加不進補習班的 Classroom。' }),
+      el('h1', { text: state.bindToken ? '綁定你的帳號' : pageTitle() }),
+      full ? guide() : el('p', { text: state.bindToken
+        ? '老師幫你填好資料了。請用你之後要上 Classroom 的 Google 帳號登入，把帳號綁到這筆資料。'
+        : '請用你之後要上 Classroom 的 Google 帳號登入。這個帳號也是之後看學習進度的帳號。' }),
+      full ? null : el('p', { class: 'hint', text: '建議用個人 Gmail；學校帳號有時加不進 Classroom。' }),
       note ? el('p', { class: 'msg', role: 'status', text: note }) : null,
       box));
     if (!configured()) { box.textContent = '系統尚未完成設定。'; return; }
@@ -181,7 +250,7 @@
   function showSchoolConfirm() {
     show(el('section', { class: 'card' }, accountBar(),
       el('h2', { text: '這看起來是學校帳號' }),
-      el('p', { text: '學校帳號有時加不進補習班的 Classroom。如果你有個人 Gmail，建議換成個人 Gmail。' }),
+      el('p', { text: '學校帳號有時加不進 Classroom。如果你有個人 Gmail，建議換成個人 Gmail。' }),
       el('p', { text: '確定要用這個帳號嗎？之後加不進 Classroom 時，老師會給你連結換帳號。' }),
       el('div', { class: 'actions' },
         el('button', { type: 'button', class: 'primary', on: { click: switchAccount }, text: '換成個人 Gmail' }),
@@ -209,7 +278,7 @@
     const submit = el('button', { type: 'submit', class: 'primary wide', text: mode === 'proxy' ? '送出並產生綁定連結' : '送出' });
     const form = el('form', { class: 'card', novalidate: true, on: { submit: (e) => { e.preventDefault(); send(mode, msg, submit); } } },
       accountBar(),
-      el('h1', { text: mode === 'proxy' ? '老師代填' : '新生資料' }),
+      el('h1', { text: mode === 'proxy' ? '老師代填' + (state.track ? '（' + TRACK_NAMES[state.track] + '）' : '') : pageTitle() }),
       mode === 'proxy'
         ? el('p', { class: 'hint', text: '照學生口述填寫。借用平板時不要登入學生的帳號；送出後把綁定連結給學生，學生有自己的裝置時再綁帳號。' })
         : el('p', { class: 'hint', text: '幫兄弟姊妹填也可以：送出後按「再填一位」。' }),
@@ -250,10 +319,7 @@
 
   function nextSteps() {
     return el('div', { class: 'next' }, el('h2', { text: '接下來' }),
-      el('ol', {},
-        el('li', { text: '團班同學：照老師給的第二個 QR 碼加入 Classroom（用剛剛這個帳號）。' }),
-        el('li', { text: '家教同學：等老師開好你的 Classroom 課程，再照老師給的連結加入。' }),
-        el('li', { text: '老師確認後，會幫你開通學習進度頁。' })));
+      el('ol', {}, nextStepTexts(state.track).map((text) => el('li', { text }))));
   }
 
   function showDone(data) {
@@ -321,5 +387,5 @@
       msg, go));
   }
 
-  showLogin();
+  if (state.track || state.bindToken) showLogin(); else showChooser();
 })();
