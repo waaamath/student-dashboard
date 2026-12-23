@@ -80,7 +80,7 @@
   }
 
   // 團班、家教各一個網址（?class=group／?class=tutor），畫面只出現自己那一類的說明。
-  // 只影響文字，不送給收件程式；類別仍由老師確認建檔時選。
+  // 只影響文字和要不要顯示 Classroom 按鈕，不存進申請；類別仍由老師確認建檔時選。
   function trackFromSearch(search) {
     const m = /[?&]class=(group|tutor)(?:&|$)/.exec(String(search || ''));
     return m ? m[1] : '';
@@ -93,13 +93,33 @@
 
   const TRACK_NAMES = { group: '團班', tutor: '家教' };
 
-  // 送出（或綁定）後的下一步。沒有類別（舊的綁定連結）時用中性說法。
-  function nextStepTexts(track) {
-    const join = {
-      group: '掃老師給的第二個 QR 碼加入 Classroom，要用在這裡登入的同一個帳號。',
-      tutor: '等老師開好你的 Classroom 課程，再用在這裡登入的同一個帳號，照老師給的連結加入。',
-    }[track] || '照老師給你的方式加入 Classroom，要用在這裡登入的同一個帳號。';
+  // LINE 的內建瀏覽器不能用 Google 登入。網址帶 openExternalBrowser=1 時，LINE 會改用手機的瀏覽器開（LINE 提供的參數）。
+  function isLineBrowser(ua) { return /(^|\s)Line\/\d/i.test(String(ua || '')); }
+
+  function externalSearch(search) {
+    const rest = String(search || '').replace(/^\?/, '').split('&').filter((p) => p && !/^openExternalBrowser=/.test(p));
+    return '?' + rest.concat('openExternalBrowser=1').join('&');
+  }
+
+  // 收件程式回的 Classroom 連結（只有團班高中生有）；不是 Classroom 網址就當成沒有。
+  function classroomOf(data) {
+    const c = data && data.classroom;
+    return c && c.label && /^https:\/\/classroom\.google\.com\//.test(String(c.url || '')) ? c : null;
+  }
+
+  // 送出（或綁定）後的下一步。有 Classroom 按鈕時指向按鈕；沒有類別（舊的綁定連結）或沒有按鈕時用中性說法。
+  function nextStepTexts(track, hasButton) {
+    const join = hasButton ? '按下面的按鈕，加入你年級的 Classroom。'
+      : track === 'tutor' ? '等老師開好你的 Classroom 課程，再用在這裡登入的同一個帳號，照老師給的連結加入。'
+        : '照老師給你的方式加入 Classroom，要用在這裡登入的同一個帳號。';
     return [join, '老師確認資料後，會幫你開通學習進度頁。'];
+  }
+
+  // 登入前還不知道年級，團班先說明會出現按鈕。
+  function guideNextTexts(track) {
+    const texts = nextStepTexts(track);
+    if (track === 'group') texts[0] = '畫面會出現「加入 Classroom」的按鈕，按下去加入你年級的班。沒有出現按鈕，就照老師給的方式加入。';
+    return texts;
   }
 
   // 登入前的說明：[標題, 是否編號, 各項]。
@@ -116,7 +136,7 @@
         '如果有問數A、數B或科別，照學校的課選；不知道就選「不確定」。',
         '按「送出」，看到「已送出！」才算完成。',
       ]],
-      ['送出之後', true, nextStepTexts(track)],
+      ['送出之後', true, guideNextTexts(track)],
       ['遇到問題', false, [
         '從 LINE 打開後不能登入：改用 Chrome 或 Safari 開這個網址。',
         '填錯了：老師確認前，用同一個帳號、同一個姓名再填一次，就會更新。姓名填錯請告訴老師。',
@@ -126,7 +146,7 @@
   }
 
   const Logic = { isSchoolEmail, levelOf, visibleFields, payload, missing, bindTokenFromHash, bindLink, consumeBindToken, GRADES,
-    trackFromSearch, trackSearch, nextStepTexts, guideSections };
+    trackFromSearch, trackSearch, nextStepTexts, guideSections, isLineBrowser, externalSearch, classroomOf };
   if (typeof module !== 'undefined' && module.exports) { module.exports = Logic; return; }
   if (typeof window !== 'undefined') window.JoinLogic = Logic;
   if (typeof document === 'undefined') return;
@@ -306,7 +326,8 @@
     const problem = missing(f, schools);
     if (problem) { flash(msg, problem, true); return; }
     state.busy = true; button.disabled = true; flash(msg, '送出中…');
-    const r = await api({ action: mode === 'proxy' ? 'proxySubmit' : 'submit', form: payload(f, schools) });
+    // track 只讓收件程式決定要不要回 Classroom 連結，不存進申請。
+    const r = await api({ action: mode === 'proxy' ? 'proxySubmit' : 'submit', form: payload(f, schools), track: state.track });
     state.busy = false; button.disabled = false;
     if (!r.ok) {
       if (r.code === 'unauthorized') { showLogin(r.message); return; }
@@ -317,9 +338,14 @@
     if (mode === 'proxy') showProxyDone(r.data); else showDone(r.data);
   }
 
-  function nextSteps() {
+  function nextSteps(data) {
+    const c = classroomOf(data);
     return el('div', { class: 'next' }, el('h2', { text: '接下來' }),
-      el('ol', {}, nextStepTexts(state.track).map((text) => el('li', { text }))));
+      el('ol', {}, nextStepTexts(state.track, !!c).map((text) => el('li', { text }))),
+      c ? el('div', { class: 'classroom' },
+        el('a', { class: 'big-link', href: c.url, target: '_blank', rel: 'noopener', text: '加入' + c.label + ' Classroom' }),
+        el('p', {}, '打開後先看右上角，是不是這個帳號：', el('strong', { text: state.info.email })),
+        el('p', { text: '不是的話，先切換成這個帳號，再按「加入」。' })) : null);
   }
 
   function showDone(data) {
@@ -328,12 +354,13 @@
       el('p', { text: '老師確認後就會建立你的資料。' }),
       data.mine && data.mine.length ? el('div', {}, el('p', { class: 'hint', text: '這個帳號送出、等老師確認的：' }),
         el('ul', {}, data.mine.map((m) => el('li', { text: m.formal_name + '（' + m.grade_label + '）' })))) : null,
-      nextSteps(),
+      nextSteps(data),
       el('div', { class: 'actions' }, el('button', { type: 'button', on: { click: () => showForm('self') }, text: '再填一位' }))));
   }
 
   function showProxyDone(data) {
-    const link = bindLink(location.href, data.bind_token);
+    // 綁定連結多半用 LINE 傳，帶上「用外部瀏覽器開」的參數。
+    const link = bindLink(location.origin + location.pathname + externalSearch(location.search), data.bind_token);
     const until = new Date(data.bind_expires_at).toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' });
     const status = el('p', { class: 'hint', 'aria-live': 'polite' });
     show(el('section', { class: 'card' }, accountBar(),
@@ -371,12 +398,12 @@
     go.addEventListener('click', async () => {
       if (state.busy) return;
       state.busy = true; go.disabled = true; flash(msg, '處理中…');
-      const b = await api({ action: 'bind', token: state.bindToken });
+      const b = await api({ action: 'bind', token: state.bindToken, track: state.track });
       state.busy = false; go.disabled = false;
       if (!b.ok) { flash(msg, b.message || '綁定失敗，請再試一次', true); return; }
       state.bindToken = '';
       show(el('section', { class: 'card' }, accountBar(), el('h1', { text: '綁定完成' }),
-        el('p', { text: b.data.name_hint + ' 的資料已經綁到這個帳號。' }), nextSteps()));
+        el('p', { text: b.data.name_hint + ' 的資料已經綁到這個帳號。' }), nextSteps(b.data)));
     });
     show(el('section', { class: 'card' }, accountBar(),
       el('h1', { text: '確認是你的資料' }),
@@ -387,5 +414,22 @@
       msg, go));
   }
 
-  if (state.track || state.bindToken) showLogin(); else showChooser();
+  // 留在 LINE 裡面就不顯示登入（登入會被 Google 擋），改請學生用手機的瀏覽器開。綁定連結的 token 要一起帶出去。
+  function showLeaveLine() {
+    const url = window.location.origin + window.location.pathname + externalSearch(window.location.search);
+    const link = state.bindToken ? bindLink(url, state.bindToken) : url;
+    const status = el('p', { class: 'hint', 'aria-live': 'polite' });
+    show(el('section', { class: 'card' },
+      el('h1', { text: '請改用瀏覽器開啟' }),
+      el('p', { text: '你現在是在 LINE 裡面看這個網頁，這裡不能登入 Google。' }),
+      el('a', { class: 'big-link', href: link, text: '用瀏覽器開啟' }),
+      el('h2', { text: '按了沒有反應？' }),
+      el('p', { text: '按「複製網址」，再打開 Chrome 或 Safari，把網址貼到最上面的網址列。' }),
+      el('div', { class: 'actions' }, el('button', { type: 'button', on: { click: () => copy(link, status) }, text: '複製網址' })),
+      status));
+  }
+
+  if (isLineBrowser((window.JOIN_PREVIEW && window.JOIN_PREVIEW.userAgent) || navigator.userAgent)) showLeaveLine();
+  else if (state.track || state.bindToken) showLogin();
+  else showChooser();
 })();
