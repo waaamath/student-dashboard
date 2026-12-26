@@ -1706,7 +1706,8 @@
       const completed = d.groups.filter(g => g.status === 'assigned' && g.complete).sort((a, b) => b.seq - a.seq).slice(0, r.completedLimit || 3);
       // 清單分兩段：上「歷史」（最近完成的組＋已收回），下「排隊與進行中」（依摘要順序，可拖曳）。
       const history = logic.orderGroups([...completed, ...(showRecalled ? d.groups.filter(g => g.status === 'recalled') : [])]);
-      const queue = multiple() ? null : queueGroups(r), queued = queue || logic.orderGroups(active);
+      // queueGroups 回傳的是原始組文件（沒有完成紀錄），顯示要換成 state() 推算過的同一組，否則進度永遠是第 1 個。
+      const queue = multiple() ? null : queueGroups(r)?.map(g => d.groups.find(x => x.id === g.id)) ?? null, queued = queue || logic.orderGroups(active);
       const lockedGids = new Set(editProgress().filter(i => i.done).map(i => i.gid));
       return el('section', { class: 'column selected', id: 'selected-column' },
         editing ? el('div', { class: 'editing-banner', role: 'status' }, el('strong', { text: `正在編輯：${groupName(editing.group)}` }), button('結束編輯', endEdit, { disabled: busy || !!pendingEdit })) : null,
