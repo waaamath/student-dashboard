@@ -132,7 +132,7 @@ function tempLoginNode() {
     const input = el('input', Object.assign({ required: '', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', autocomplete: 'off' }, props));
     return { input, node: el('label', null, label, input) };
   };
-  const account = field('帳號', { type: 'text' }), password = field('密碼', { type: 'text' });
+  const account = field('帳號', { type: 'text', inputmode: 'numeric' }), password = field('密碼', { type: 'text', inputmode: 'numeric' });
   const status = el('p', { role: 'alert' });
   const submit = el('button', { class: 'primary', type: 'submit', text: '登入' });
   const form = el('form', { class: 'temp-form', on: { submit: async (e) => {
