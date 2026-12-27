@@ -66,6 +66,15 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px soli
 .message button { margin-top: 4px; }
 .signin { margin: 20px 0 8px; min-height: 44px; }
 .login h1 { margin-bottom: 8px; }
+.temp-login { margin-top: 12px; }
+.temp-login summary { min-height: 44px; padding: 10px 0; cursor: pointer; color: var(--accent); }
+.temp-form { max-width: 320px; }
+.temp-form label { display: block; margin-bottom: 12px; }
+.temp-form input { display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 8px 12px; font: inherit; border: 1px solid var(--muted); border-radius: 8px; background: var(--bg); color: var(--text); }
+.temp-form p { margin: 10px 0 0; }
+.temp-form button:disabled { opacity: .55; cursor: default; }
+.temp-banner { background: var(--done-bg); color: var(--done); border-radius: 8px; padding: 10px 14px; font-size: 14px; }
+.temp-banner.soon { background: var(--pending-bg); color: var(--pending); font-weight: 700; }
 
 .chooser { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
 .chooser button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }

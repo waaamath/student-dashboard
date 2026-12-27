@@ -13,6 +13,7 @@ const DASH_DEVICE_KEY = 'dashFromFirestore';
 
 const app = document.getElementById('app');
 let idToken = null;    // 只放記憶體，關掉頁面就沒了
+let temp = null;       // 臨時帳號登入時才有：{ account, exp, reason, stop, timer }。只讀 Firestore，不呼叫 Apps Script
 let dashboard = null;
 let selected = 0;      // 老師在學生清單時為 null
 let teacherFilter = { q: '', cls: '' };
@@ -98,6 +99,7 @@ function setPageName(name) {
 
 function showLogin(note) {
   stopDash();
+  stopTemp();
   idToken = null;
   dashboard = null;
   if (hasPet()) Pet.reset();
@@ -112,12 +114,115 @@ function showLogin(note) {
     el('p', { text: '看看進度，整理錯題，一步步累積進步。' }),
     el('p', { text: '查看 Classroom 作業的繳交狀態。學生請用加入 Classroom 的 Gmail 登入，家長請用登記給老師的 Gmail 登入。' }),
     note ? el('p', { text: note }) : null,
-    box));
+    box, typeof Video !== 'undefined' && Video.tempSignIn ? tempLoginNode() : null));
   if (!CLIENT_ID) {
     box.textContent = '系統尚未完成設定。';
     return;
   }
   renderSignIn(box);
+}
+
+/* ---------- 臨時帳密登入（老師在 temp/ 頁發放；討論/臨時帳密登入_設計.md） ---------- */
+
+const TEMP_TOKEN = 'temp';      // 不是憑證，只表示這一頁現在用臨時身分
+const TEMP_SOON_MS = 7 * 86400000;
+
+function tempLoginNode() {
+  const field = (label, props) => {
+    const input = el('input', Object.assign({ required: '', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', autocomplete: 'off' }, props));
+    return { input, node: el('label', null, label, input) };
+  };
+  const account = field('帳號', { type: 'text' }), password = field('密碼', { type: 'text' });
+  const status = el('p', { role: 'alert' });
+  const submit = el('button', { class: 'primary', type: 'submit', text: '登入' });
+  const form = el('form', { class: 'temp-form', on: { submit: async (e) => {
+    e.preventDefault();
+    if (submit.disabled) return;
+    const name = account.input.value.trim().toLowerCase(), secret = password.input.value.trim().toLowerCase();
+    if (!/^[a-z0-9]{4,20}$/.test(name) || !secret) { status.textContent = '帳號或密碼不對，或這組已停用。'; return; }
+    submit.disabled = true;
+    status.textContent = '登入中…';
+    try {
+      await Video.tempSignIn(name, secret);
+    } catch (err) {
+      const code = String((err && err.code) || '');
+      submit.disabled = false;
+      status.textContent = code === 'auth/too-many-requests' ? '試太多次了，請過幾分鐘再試，或找老師幫忙。'
+        : code === 'auth/network-request-failed' || !code ? '連不上網路，請再試一次。' : '帳號或密碼不對，或這組已停用。';
+      return;
+    }
+    if (!form.isConnected) return;   // 等待時已改用 Google 登入，那邊會先登出臨時身分
+    loadTemp();
+  } } }, account.node, password.node, submit, status);
+  return el('details', { class: 'temp-login' }, el('summary', { text: '用臨時帳號登入' }), form);
+}
+
+function stopTemp() {
+  if (temp) {
+    if (temp.stop) temp.stop();
+    clearTimeout(temp.timer);
+  }
+  temp = null;
+}
+
+/** 登出、到期、被停用都走這裡：先清畫面，再登出 Firebase。 */
+function endTemp(note) {
+  showLogin(note);
+  Video.signOut().catch(() => {});
+}
+
+/** 通行證本身就有到期日與原因；老師延長或停用時會即時收到。 */
+function watchTemp(s, ref) {
+  const mine = temp, live = () => temp === mine;
+  const check = () => {
+    if (!live()) return;
+    const left = mine.exp - Date.now();
+    if (left <= 0) { endTemp('臨時帳號已到期，請找老師。'); return; }
+    clearTimeout(mine.timer);
+    mine.timer = setTimeout(check, Math.min(left, 3600000));   // setTimeout 太久會溢位，最多一小時看一次
+  };
+  mine.stop = s.onSnapshot(ref, (snap) => {
+    if (!live()) return;
+    if (!snap.exists()) { endTemp('這組臨時帳號已停用，請找老師。'); return; }
+    const exp = snap.data().expiresAt.toMillis(), changed = exp !== mine.exp;
+    mine.exp = exp;
+    check();
+    if (changed && live() && dashboard && (view === 'home' || view === 'work')) renderDashboard();
+  }, () => { if (live()) endTemp('這組臨時帳號已停用或到期，請找老師。'); });
+  check();
+}
+
+async function loadTemp() {
+  stopDash();
+  stopTemp();
+  const gen = dashGen;
+  idToken = TEMP_TOKEN;
+  message('讀取中…', ['第一次開啟可能要等幾秒。']);
+  const got = await readDash(TEMP_TOKEN, gen);
+  if (gen !== dashGen) return;
+  if (!got || !got.access.expiresAt) { endTemp('讀不到資料。這組臨時帳號可能已停用或到期，請再試一次或找老師。'); return; }
+  temp = { exp: got.access.expiresAt.toMillis(), reason: got.access.tempReason, stop: null, timer: null };
+  dashLive = { s: got.s, entries: got.entries, sid: null, stop: null };
+  watchTemp(got.s, got.accessRef);
+  if (temp) openDashboard(dashFromDocs(got.entries, got.meta));
+}
+
+function tempBanner() {
+  if (!temp) return null;
+  const date = new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric' }).format(temp.exp);
+  return el('p', { class: 'temp-banner' + (temp.exp - Date.now() <= TEMP_SOON_MS ? ' soon' : ''),
+    text: `臨時帳號，可用到 ${date}${temp.reason === 'no_gmail' ? '，請盡快把 Gmail 給老師。還沒加入 Classroom 時，作業只會顯示紙本的。' : '。'}` });
+}
+
+/** 補上 Gmail 後第一次用 Google 登入：確認這邊的通行證讀得到，才請後端停用臨時帳密。失敗就等下次登入。 */
+async function finishTemp(token, gen) {
+  const live = () => gen === dashGen && token === idToken;
+  try {
+    const fb = await Video.firestore(token, live);
+    if (!fb) return;
+    const access = await fb.s.getDocFromServer(fb.s.doc(fb.s.db, 'access', fb.sub));
+    if (live() && access.exists() && dashEntries(access.data()).some((en) => en.relation === 'self')) await callApi(token, 'tempdone');
+  } catch (e) { /* 不影響使用 */ }
 }
 
 /** 頁面先出來，Google 的登入程式載入後再放按鈕。load 事件之後還沒有才算失敗。 */
@@ -143,6 +248,7 @@ function signOut() {
 }
 
 function onCredential(response) {
+  if (temp || idToken === TEMP_TOKEN) return;   // 臨時身分使用中，要先登出
   idToken = response.credential;
   load();
 }
@@ -169,7 +275,7 @@ async function apiCall(body) {
 
 /** pet/pet.js 沒載入（或被擋）時，儀表板照常，只是沒有練習獸。 */
 function hasPet() {
-  return typeof Pet !== 'undefined';
+  return typeof Pet !== 'undefined' && idToken !== TEMP_TOKEN;   // 臨時身分不呼叫 Apps Script
 }
 
 /* ---------- Firestore 作業與錯題：純函式（規格書 §11；tests/run.js 擷取這一段測試） ---------- */
@@ -284,7 +390,8 @@ async function readDash(token, gen) {
     const fb = window.DASH_PREVIEW ? await window.DASH_PREVIEW.firebase() : await Video.firestore(token, live);
     if (!fb || !live()) return null;
     const s = fb.s;
-    const access = await s.getDocFromServer(s.doc(s.db, 'access', fb.sub));
+    const accessRef = s.doc(s.db, 'access', fb.sub);
+    const access = await s.getDocFromServer(accessRef);
     if (!access.exists() || access.data().teacher === true) return null;   // 老師不在本階段範圍
     const entries = dashEntries(access.data());
     if (!entries.length) return null;
@@ -293,7 +400,7 @@ async function readDash(token, gen) {
       read('students', en.sid, 'dash', 'work'), read('students', en.sid, 'dash', 'wrong')])));
     if (!meta.exists() || docs.some((d) => !d.exists())) return null;   // 還沒同步過的學生：整個走 Apps Script
     entries.forEach((en, i) => { en.work = docs[2 * i].data(); en.wrong = docs[2 * i + 1].data(); });
-    return live() ? { s, entries, meta: meta.data() } : null;
+    return live() ? { s, entries, meta: meta.data(), access: access.data(), accessRef } : null;
   } catch (e) {
     return null;   // 沒有通行證、連線問題：不顯示錯誤
   }
@@ -355,7 +462,7 @@ function clearDashRefresh() {
 }
 
 function canRefreshDash() {
-  return !!idToken && !!dashLive && !!dashLive.stop && dashboard?.source === 'firestore' &&
+  return !!idToken && idToken !== TEMP_TOKEN && !!dashLive && !!dashLive.stop && dashboard?.source === 'firestore' &&
     dashboard.students[selected]?.relation === 'self' && document.visibilityState === 'visible';
 }
 
@@ -422,10 +529,13 @@ async function load() {
   }
   if (gen !== dashGen) return;   // 已登出或重新登入
   if (res && res.ok) {
-    if (fsDrawn && !dashNeedsApi(dashboard, res)) return;   // 同一批學生：不重畫，避免跳動；監聽照舊
-    stopDash();
-    openDashboard(res);
-    return;
+    const keepDrawn = fsDrawn && !dashNeedsApi(dashboard, res);
+    if (!keepDrawn) {
+      stopDash();
+      openDashboard(res);
+    }
+    if (res.tempPending === true) finishTemp(token, dashGen);
+    return;   // 同一批學生：不重畫，避免跳動；監聽照舊
   }
   if (res && (res.code === 'not_enrolled' || res.code === 'invalid_token' || res.code === 'not_configured')) {
     stopDash();   // 拒絕：清掉畫面並登出 Firebase
@@ -629,7 +739,7 @@ function renderTeacherList() {
   classes.map((c) => el('option', { value: c, text: c })));
   classSelect.value = teacherFilter.cls;
   update();
-    show(topbar(), dashboard.role === 'teacher' ? el('p', null, el('a', { href: 'teacher/', text: '影片指派' })) : null,
+    show(topbar(), dashboard.role === 'teacher' ? el('p', null, el('a', { href: 'teacher/', text: '影片指派' }), '　', el('a', { href: 'temp/', text: '臨時帳密' })) : null,
       el('div', { class: 'filters' }, search, classSelect), count, results, footerNode());
 }
 
@@ -849,7 +959,7 @@ function renderDashboard() {
   if (typeof Video !== 'undefined' && view !== 'video') Video.afterRender(false);
   bottomNext = bottom;
   show(
-    topbar(),
+    topbar(), tempBanner(),
     dashboard.role === 'teacher'
       ? el('div', { class: 'back' }, el('button', { text: '回學生清單', on: { click: () => { selected = null; renderDashboard(); } } }))
       : null,

@@ -11,6 +11,9 @@ const Video = (() => {
   let opts, sdkPromise, sdk, authSerial = Promise.resolve(), writesSerial = Promise.resolve(), generation = 0;
   let token, sid, groups = [], events = [], overlay = new Map(), summary = {}, summaryExists = false, asks = [], resolved = [];
   let recent = [], extras = new Map(), extraStops = new Map();
+  // 臨時帳密（討論/臨時帳密登入_設計.md）：另一個 Firebase 連線、只放記憶體；temp＝{ s, uid } 時整頁都用它。
+  const TEMP_DOMAIN = '@tmp.invalid';   // 和 gas/TempLogin.gs 相同
+  let temp = null;
   // 看完自動接下一組：settings/videoFlow.autoNext。沒有文件、還沒讀到、讀不到都當「關」（和規則一致）。
   let autoNext = false;
   let unsubs = [], eventUnsub, eventKey = '', status = 'idle', error = '', retryAction;
@@ -62,17 +65,31 @@ const Video = (() => {
     retryAction = action || (() => load(token));
     notify();
   }
-  async function firebase() {
-    if (!sdkPromise) sdkPromise = Promise.all([
+  async function connect(name) {
+    const [a, b, c] = await Promise.all([
       import('https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js'),
       import('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js'),
       import('https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js'),
-    ]).then(([a, b, c]) => {
-      const app = a.getApps().find(x => x.name === 'video') || a.initializeApp(CONFIG, 'video');
-      sdk = { ...b, ...c, auth: b.getAuth(app), db: c.getFirestore(app) };
-      return sdk;
-    }).catch(e => { sdkPromise = null; throw e; });
-    return sdkPromise;
+    ]);
+    const app = a.getApps().find(x => x.name === name) || a.initializeApp(CONFIG, name);
+    return { ...b, ...c, auth: b.getAuth(app), db: c.getFirestore(app) };
+  }
+  async function firebase() {
+    if (!sdkPromise) sdkPromise = connect('video').catch(e => { sdkPromise = null; throw e; });
+    sdk = await sdkPromise;
+    return sdk;
+  }
+  /** 臨時帳號登入。成功後同一頁的 login／firestore 都用這個身分，直到 signOut。 */
+  function tempSignIn(account, password) {
+    const run = authSerial.catch(() => {}).then(async () => {
+      const s = await connect('temp');
+      await s.setPersistence(s.auth, s.inMemoryPersistence);
+      const got = await s.signInWithEmailAndPassword(s.auth, account + TEMP_DOMAIN, password);
+      temp = { s, uid: got.user.uid };
+      sdk = s;
+    });
+    authSerial = run;
+    return run;
   }
   function subFromToken(jwt) {
     const part = jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
@@ -97,13 +114,22 @@ const Video = (() => {
     reset();
     // Serialize against an in-flight login, including account changes while SDK is loading.
     authSerial = authSerial.catch(() => {}).then(async () => {
-      if (sdk) await sdk.signOut(sdk.auth);
+      const s = sdk;
+      if (temp) { temp = null; sdk = null; }   // 下次 Google 登入回到原本的連線
+      if (s) await s.signOut(s.auth);
     });
     return authSerial;
   }
   // One SDK and one serialized Google credential login for both roles.
   function login(idToken, live, afterLogin = () => {}) {
     authSerial = authSerial.catch(() => {}).then(async () => {
+      if (idToken === 'temp') {   // app.js 的 TEMP_TOKEN
+        if (!live()) return;
+        if (!temp || !temp.s.auth.currentUser) throw new Error('temp identity');
+        await afterLogin(temp.s, 'tmp_' + temp.uid);
+        return;
+      }
+      if (temp) { const old = temp; temp = null; await old.s.signOut(old.s.auth); }   // 改用 Google 時不可沿用臨時身分
       const s = await firebase();
       if (!live()) return;
       await s.auth.authStateReady();
@@ -868,5 +894,5 @@ const Video = (() => {
     } catch (_) { if (flow === f) fail(() => { render(); }); }
   }
   return { init, load, reset, signOut, hasTab, section, homeCard, afterRender, leave,
-    hasParentCard, selectParent, parentCard, firestore };
+    hasParentCard, selectParent, parentCard, firestore, tempSignIn };
 })();
