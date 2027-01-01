@@ -102,7 +102,6 @@ function showLogin(note) {
   stopTemp();
   idToken = null;
   dashboard = null;
-  if (hasPet()) Pet.reset();
   if (typeof Video !== 'undefined') Video.reset();
   setPageName(DEFAULT_NAME);
   selected = 0;
@@ -254,29 +253,6 @@ function onCredential(response) {
 }
 
 /* ---------- 讀資料 ---------- */
-
-/** 練習獸的請求（作業資料仍走 load）。30 秒沒回應就當網路失敗，前端可以用同一個 request ID 安全重試。 */
-async function apiCall(body) {
-  if (window.GAME_PREVIEW) return window.GAME_PREVIEW.call(body);   // tests/preview.html 用
-  const ctrl = window.AbortController ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), 30000) : null;
-  try {
-    const r = await fetch(API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(Object.assign({ idToken }, body)),
-      signal: ctrl ? ctrl.signal : undefined,
-    });
-    return await r.json();
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-/** pet/pet.js 沒載入（或被擋）時，儀表板照常，只是沒有練習獸。 */
-function hasPet() {
-  return typeof Pet !== 'undefined' && idToken !== TEMP_TOKEN;   // 臨時身分不呼叫 Apps Script
-}
 
 /* ---------- Firestore 作業與錯題：純函式（規格書 §11；tests/run.js 擷取這一段測試） ---------- */
 
@@ -639,20 +615,14 @@ function openDashboard(data) {
     else Video.reset();
   }
   renderDashboard();
-  if (hasPet()) {
-    Pet.reset();
-    Pet.load();   // 背景讀，不拖慢作業頁
-  }
 }
 
-/** 練習獸讀完或 XP 變了：只換分頁按鈕與首頁小卡，不重畫整頁（不跳回頂端、輸入框不失焦）。 */
+/** 影片資料讀完或變了：只換分頁按鈕與首頁影片小卡，不重畫整頁（不跳回頂端、輸入框不失焦）。 */
 function refreshTabs() {
   if (!dashboard || selected === null) return;
   const bottom = useNewLayout();
   const old = app.querySelector(bottom ? '.bottom-tabs' : '.view-tabs');
   if (old) old.replaceWith(bottom ? bottomTabs() : viewTabs());
-  const slot = app.querySelector('.home-pet-slot');
-  if (slot) fillHomePet(slot, dashboard.students[selected] || dashboard.students[0]);
   const videoSlot = app.querySelector('.home-video-slot');
   if (videoSlot) fillHomeVideo(videoSlot, dashboard.students[selected] || dashboard.students[0]);
 }
@@ -666,18 +636,6 @@ function fillHomeVideo(slot, st) {
     ? Video.homeCard(() => { view = 'video'; renderDashboard(); })
     : typeof Video !== 'undefined' ? Video.parentCard(st) : null;
   slot.replaceChildren(...(card ? [card] : []));
-}
-
-/** 首頁練習獸小卡；沒有練習獸分頁（未開放、讀不到、讀取中）就是空的。 */
-function fillHomePet(slot, st) {
-  const hadFocus = slot.contains(document.activeElement);
-  const card = hasPet() ? Pet.homeCard(selected, st, () => { view = 'pet'; renderDashboard(); }) : null;
-  slot.replaceChildren(...(card ? [card] : []));
-  if (hadFocus && card) card.focus({ preventScroll: true });
-}
-
-function petTab() {
-  return hasPet() && dashboard && selected !== null && Pet.hasTab(selected, dashboard.students[selected]);
 }
 
 /** 新配置只開給學生本人；網址開關只由本機預覽頁提供。 */
@@ -705,7 +663,7 @@ function studentRow(st, index) {
       : `未繳 ${st.pending.length}`;
   return el('li', null, el('button', {
     class: 'student-row',
-    on: { click: () => { selected = index; view = 'home'; wrongPeriod = null; if (hasPet()) Pet.cancelFlow(); renderDashboard(); } },
+    on: { click: () => { selected = index; view = 'home'; wrongPeriod = null; renderDashboard(); } },
   },
   el('span', { class: 'student-name', text: st.name }),
   el('span', { class: 'student-class', text: st.className }),
@@ -874,7 +832,7 @@ function viewTabs() {
     on: { click: () => { view = key; renderDashboard(); } },
   });
   return el('div', { class: videoTab() ? 'view-tabs video-tabs' : 'view-tabs', role: 'group', 'aria-label': '選擇內容' },
-    tab('home', '首頁'), videoTab() ? tab('video', '影片') : null, tab('work', '作業'), tab('wrong', '錯題'), petTab() ? tab('pet', '練習獸') : null);
+    tab('home', '首頁'), videoTab() ? tab('video', '影片') : null, tab('work', '作業'), tab('wrong', '錯題'));
 }
 
 function bottomTabs() {
@@ -883,7 +841,6 @@ function bottomTabs() {
     video: 'M4 4h16v16H4zM10 8l6 4-6 4z',
     work: 'M8 5H5v16h14V5h-3M8 3h8v4H8zM8 12h8M8 16h6',
     wrong: 'M4 3h12l4 4v14H4zM15 3v5h5M9 12l6 6M15 12l-6 6',
-    pet: 'M8 10 5 5l-2 8c0 5 4 8 9 8s9-3 9-8l-2-8-3 5M8 14h.01M16 14h.01M10 17q2 2 4 0',
   };
   const tab = (key, label) => {
     const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -898,7 +855,7 @@ function bottomTabs() {
   };
   return el('nav', { class: 'bottom-tabs', 'aria-label': '選擇內容' },
     tab('home', '首頁'), videoTab() ? tab('video', '影片') : null,
-    tab('work', '作業'), tab('wrong', '錯題'), petTab() ? tab('pet', '練習獸') : null);
+    tab('work', '作業'), tab('wrong', '錯題'));
 }
 
 function homeSection(st) {
@@ -912,14 +869,12 @@ function homeSection(st) {
   if (useNewLayout()) {
     const videoSlot = el('div', { class: 'home-video-slot home-cards' });
     fillHomeVideo(videoSlot, st);
-    const petSlot = el('div', { class: 'home-pet-slot' });
-    fillHomePet(petSlot, st);
     const periodNote = period ? `${period.name} · ${period.start}～${period.end} · 查看本區間錯題`
       : scoped ? '目前沒有可用的月考區間 · 查看歷史錯題' : '查看錯題整理';
     return [videoTab() ? videoSlot : null,
       el('div', { class: 'home-cards' },
         card('work', '未繳作業', `${st.pending.length} 份`, '查看作業進度'),
-        card('wrong', '尚未過關', `${count} 題`, periodNote)), petSlot];
+        card('wrong', '尚未過關', `${count} 題`, periodNote))];
   }
   return [
     el('section', { class: 'home-intro' }, el('h2', { text: '看看目前的學習進度' }),
@@ -929,7 +884,6 @@ function homeSection(st) {
       card('wrong', '尚未過關', `${count} 題`, period ? '查看本區間錯題' : scoped ? '查看歷史錯題' : '查看錯題整理')),
     ...(videoTab() || (typeof Video !== 'undefined' && Video.hasParentCard(st))
       ? [(() => { const slot = el('div', { class: 'home-video-slot home-cards' }); fillHomeVideo(slot, st); return slot; })()] : []),
-    (() => { const slot = el('div', { class: 'home-pet-slot' }); fillHomePet(slot, st); return slot; })(),
     el('h2', { text: '現在先處理' }),
     listOrEmpty(st.pending.slice(0, 3), '目前沒有未繳作業。'),
   ];
@@ -954,7 +908,6 @@ function renderDashboard() {
   listenDash();   // Firestore 畫面：監聽選到的學生（換孩子就換監聽）
   if (typeof Video !== 'undefined') Video.selectParent(idToken, dashboard.role === 'teacher' ? null : st);
   const bottom = useNewLayout();
-  if (view === 'pet' && !petTab()) view = 'home';   // 換了沒開放的孩子
   if (view === 'video' && !videoTab()) view = 'home';
   if (typeof Video !== 'undefined' && view !== 'video') Video.afterRender(false);
   bottomNext = bottom;
@@ -967,31 +920,19 @@ function renderDashboard() {
       ? el('div', { class: 'chooser', role: 'group', 'aria-label': '選擇孩子' },
         dashboard.students.map((s, i) => el('button', {
           'aria-pressed': String(s === st), text: s.name,
-          on: { click: () => { selected = i; view = 'home'; wrongPeriod = null; if (hasPet()) Pet.cancelFlow(); renderDashboard(); } },
+          on: { click: () => { selected = i; view = 'home'; wrongPeriod = null; renderDashboard(); } },
         })))
       : null,
     el('p', { class: 'who' }, st.name, st.className ? el('span', { text: st.className }) : null),
     bottom ? null : viewTabs(),
-    ...(view === 'home' ? homeSection(st) : view === 'wrong' ? wrongSection(st) : view === 'video' ? Video.section() : view === 'pet' ? Pet.section(selected, st) : workSection(st)),
+    ...(view === 'home' ? homeSection(st) : view === 'wrong' ? wrongSection(st) : view === 'video' ? Video.section() : workSection(st)),
     footerNode(), bottom ? bottomTabs() : null);
-  if (view === 'pet') Pet.afterRender();
   if (view === 'video') Video.afterRender(true);
 }
 
 /* ---------- 啟動 ---------- */
 
 if (typeof Video !== 'undefined') Video.init({ changed: refreshTabs });
-
-if (hasPet()) {
-  Pet.init({
-    call: apiCall,
-    rerender: () => { if (dashboard && selected !== null) renderDashboard(); },
-    onLoaded: refreshTabs,
-    onChanged: refreshTabs,
-    onExpired: () => showLogin('登入已過期，請重新登入。'),
-    isShowing: () => !!dashboard && selected !== null && view === 'pet',
-  });
-}
 
 // 離開頁面（含進入 bfcache）停止監聽；回來時重新監聽。換帳號、登出另由 stopDash 處理。
 window.addEventListener('pagehide', pauseDash);
